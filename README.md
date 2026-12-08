@@ -124,6 +124,23 @@ The metadata is available through `GET /api/v1/flex-objects/{type}/metadata`, an
 
 Action buttons are permission-aware. When `actions: true`, the API exposes only the actions the current user can perform on the child type (`can_edit`, `can_delete`). Edit also requires the child type to have a generic Admin Next Flex edit route; built-in types with dedicated Admin Next pages do not expose that action through nested detail rows. Exact child filters currently scan the materialized Flex collection in PHP, matching the existing list/search/sort path; very large child directories may eventually need an indexed lookup.
 
+## Admin Next Image Columns
+
+A list column that points at a media field (`file`, `avatar`, `pagemedia`, `filepicker` or `pagemediaselect`) shows a thumbnail of the field's first image in Admin2. When the field holds more than one file, a `+N` count follows the thumbnail, and a field with no images shows the name of its first file instead. No extra setting is needed; add the field to `list.fields` like any other column:
+
+```yaml
+config:
+  admin:
+    list:
+      fields:
+        photo:
+          width: 8
+        title:
+          link: edit
+```
+
+The list API returns these previews under the reserved `__media` key of each row, as `{ name, url, thumbnail_url, image, count }` per column. SVG files are not served from `user/data` (they can carry scripts), so an SVG stored there shows its file name.
+
 ## MCP Tools
 
 The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into ten `flex_*` tools: list directories, read a directory's metadata and blueprint, and list, read, create, update and delete objects and their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
