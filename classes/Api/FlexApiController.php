@@ -1177,10 +1177,20 @@ class FlexApiController extends AbstractApiController
         $fieldOptions = [];
 
         try {
-            $formFields = $directory->getBlueprint()->fields();
+            $blueprint = $directory->getBlueprint();
+            $formFields = $blueprint->fields();
+            $schema = null;
             foreach ($listFields as $fieldName => $listFieldCfg) {
                 $listDef = (array) ($listFieldCfg['field'] ?? []);
-                $formDef = (array) ($formFields[$fieldName] ?? []);
+                $formDef = $formFields[$fieldName] ?? null;
+                if ($formDef === null) {
+                    // A field inside tabs, a section or columns isn't a
+                    // top-level form field: the schema holds every field by
+                    // its data name, however deeply the form nests it.
+                    $schema ??= $blueprint->schema();
+                    $formDef = $schema->get((string) $fieldName);
+                }
+                $formDef = (array) ($formDef ?? []);
 
                 $fieldTypes[$fieldName] = $listDef['type'] ?? $formDef['type'] ?? 'text';
 
