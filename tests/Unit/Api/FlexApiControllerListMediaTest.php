@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Tests\Unit\Api;
 
 use Grav\Common\Config\Config;
+use Grav\Common\Data\Blueprint;
+use Grav\Common\Data\BlueprintSchema;
 use Grav\Common\Flex\FlexObject;
 use Grav\Common\Grav;
 use Grav\Common\Media\Interfaces\MediaCollectionInterface;
+use Grav\Framework\Flex\FlexDirectory;
 use Grav\Plugin\Api\Serializers\MediaSerializer;
 use Grav\Plugin\FlexObjects\Api\FlexApiController;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -130,6 +133,64 @@ class FlexApiControllerListMediaTest extends TestCase
         $object->method('getMediaField')->willReturn(null);
 
         self::assertNull($this->invoke('listMediaPreview', $object, 'title', 'photo.jpg'));
+    }
+
+    #[Test]
+    public function a_media_field_nested_in_tabs_is_a_media_column(): void
+    {
+        // Real-world blueprints put their fields in tabs or sections, so
+        // the image field is not a top-level form field.
+        $form = [
+            'fields' => [
+                'tabs' => [
+                    'type' => 'tabs',
+                    'fields' => [
+                        'photo' => [
+                            'type' => 'tab',
+                            'fields' => [
+                                'title' => ['type' => 'text'],
+                                'image' => ['type' => 'file', 'destination' => 'self@'],
+                            ],
+                        ],
+                        'place' => [
+                            'type' => 'tab',
+                            'fields' => [
+                                'captured' => ['type' => 'datetime'],
+                            ],
+                        ],
+                    ],
+                ],
+                'cover' => ['type' => 'filepicker'],
+            ],
+        ];
+
+        $directory = $this->directoryWithForm($form);
+        $listFields = ['image' => [], 'title' => ['link' => 'edit'], 'captured' => [], 'cover' => []];
+
+        self::assertSame(['image', 'cover'], $this->invoke('listMediaColumns', $directory, $listFields));
+
+        // The same lookup gives nested date and choice columns their real type.
+        [$types] = $this->invoke('describeListFields', $directory, $listFields);
+        self::assertSame(['image' => 'file', 'title' => 'text', 'captured' => 'datetime', 'cover' => 'filepicker'], $types);
+    }
+
+    /**
+     * @param array<string, mixed> $form
+     */
+    private function directoryWithForm(array $form): FlexDirectory
+    {
+        $schema = new BlueprintSchema();
+        $schema->embed('', ['form' => $form]);
+        $schema->init();
+
+        $blueprint = $this->createMock(Blueprint::class);
+        $blueprint->method('fields')->willReturn($form['fields']);
+        $blueprint->method('schema')->willReturn($schema);
+
+        $directory = $this->createMock(FlexDirectory::class);
+        $directory->method('getBlueprint')->willReturn($blueprint);
+
+        return $directory;
     }
 
     /**

@@ -1,3 +1,9 @@
+# v1.4.22
+## 12/08/2026
+
+1. [](#bugfix)
+    * List thumbnails now also work when the image field sits inside tabs or a section of the blueprint, and nested date and select columns are formatted like top-level ones [getgrav/grav-plugin-admin2#235](https://github.com/getgrav/grav-plugin-admin2/issues/235)
+
 # v1.4.21
 ## 12/07/2026
 
