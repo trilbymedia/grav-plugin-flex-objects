@@ -1,3 +1,9 @@
+# v1.4.21
+## 12/07/2026
+
+1. [](#new)
+    * List columns for image fields show a thumbnail of the first image in Admin2, with a count when the field holds more than one file [getgrav/grav-plugin-admin2#235](https://github.com/getgrav/grav-plugin-admin2/issues/235)
+
 # v1.4.20
 ## 11/24/2026
 

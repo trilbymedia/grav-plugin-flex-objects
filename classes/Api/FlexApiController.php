@@ -292,10 +292,11 @@ class FlexApiController extends AbstractApiController
         // Get list field names from config
         $listFields = array_keys($directory->getConfig('admin.list.fields') ?? []);
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
+        $mediaColumns = $this->listMediaColumns($directory, $directory->getConfig('admin.list.fields') ?? []);
 
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail);
+            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns);
         }
 
         return ApiResponse::paginated(
@@ -1431,7 +1432,7 @@ class FlexApiController extends AbstractApiController
         return $object->getProperty($field);
     }
 
-    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail = null): array
+    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail = null, array $mediaColumns = []): array
     {
         $data = ['key' => $object->getKey()];
 
@@ -1450,6 +1451,13 @@ class FlexApiController extends AbstractApiController
                 }
 
                 $data[$field] = $value;
+
+                if (in_array($field, $mediaColumns, true)) {
+                    $preview = $this->listMediaPreview($object, (string) $field, $value);
+                    if ($preview !== null) {
+                        $data['__media'][$field] = $preview;
+                    }
+                }
             }
         } else {
             // No list config — return all data
@@ -1478,5 +1486,110 @@ class FlexApiController extends AbstractApiController
         }
 
         return $data;
+    }
+
+    /**
+     * List field types whose stored value names files: a column of one of
+     * these types gets a preview of its first image in the list (admin2#235).
+     */
+    private const LIST_MEDIA_TYPES = ['file', 'avatar', 'pagemedia', 'filepicker', 'pagemediaselect'];
+
+    /**
+     * The list columns that point at a media field.
+     *
+     * @param array<string, mixed> $listFields
+     * @return list<string>
+     */
+    private function listMediaColumns(FlexDirectory $directory, array $listFields): array
+    {
+        [$fieldTypes] = $this->describeListFields($directory, $listFields);
+
+        $columns = [];
+        foreach ($fieldTypes as $field => $type) {
+            if (in_array($type, self::LIST_MEDIA_TYPES, true)) {
+                $columns[] = (string) $field;
+            }
+        }
+
+        return $columns;
+    }
+
+    /**
+     * Preview of a media column for the list: the first image's thumbnail,
+     * the first file's name, and how many files the field holds. The files
+     * are looked up in the field's own media (the object's folder, or the
+     * field's destination), so a stale entry for a deleted file is skipped.
+     *
+     * @param mixed $value
+     * @return array{name: string, url: string, thumbnail_url: string|null, image: bool, count: int}|null
+     */
+    private function listMediaPreview(FlexObjectInterface $object, string $field, $value): ?array
+    {
+        $names = $this->listMediaNames($value);
+        if ($names === [] || !method_exists($object, 'getMediaField')) {
+            return null;
+        }
+
+        try {
+            $media = $object->getMediaField($field);
+        } catch (\Throwable $e) {
+            return null;
+        }
+        if ($media === null) {
+            return null;
+        }
+
+        $first = null;
+        $count = 0;
+        foreach ($names as $name) {
+            $medium = $media[$name] ?? null;
+            if ($medium === null) {
+                continue;
+            }
+            $count++;
+            $item = $this->getSerializer()->serialize($medium);
+            $isImage = str_starts_with((string) ($item['type'] ?? ''), 'image/');
+            if ($first === null || ($isImage && !$first['image'])) {
+                $first = [
+                    'name'          => (string) $item['filename'],
+                    'url'           => (string) $item['url'],
+                    'thumbnail_url' => $item['thumbnail_url'] ?? null,
+                    'image'         => $isImage,
+                ];
+            }
+        }
+
+        return $first === null ? null : $first + ['count' => $count];
+    }
+
+    /**
+     * File names stored in a media field's value: a file field keeps a map of
+     * `path => {name, path, type, size}`, a picker keeps a bare file name.
+     *
+     * @param mixed $value
+     * @return list<string>
+     */
+    private function listMediaNames($value): array
+    {
+        if (is_string($value)) {
+            $value = $value === '' ? [] : [$value];
+        }
+        if (!is_array($value)) {
+            return [];
+        }
+
+        $names = [];
+        foreach ($value as $key => $entry) {
+            if (is_array($entry)) {
+                $name = $entry['name'] ?? (is_string($key) ? basename($key) : null);
+            } else {
+                $name = is_string($entry) ? $entry : null;
+            }
+            if (is_string($name) && $name !== '') {
+                $names[] = basename($name);
+            }
+        }
+
+        return array_values(array_unique($names));
     }
 }
