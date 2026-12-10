@@ -30,6 +30,7 @@
     * Validation errors answer 422 in plain text, naming each field
     * A `key` sent with a create or update is no longer saved as a stray field
     * The sidebar badge counts unpublished objects too, like the overview
+    * Page titles like `{{ directory.title }}` or `Contact: {{ object.first_name }}` render on the site again instead of showing the raw Twig, and the list of collections leaves out the ones a visitor can't open instead of linking to a 404
     * CSV exports guard more cells that could start a formula
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
 
