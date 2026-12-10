@@ -16,9 +16,9 @@
     * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
     * New `flex_batch_objects` MCP tool
     * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
-    * Relations (`type: relation` fields, Grav 2.2.43): every object carries its label in `__label` and the key and label of each related object in `__related`, and `include=` brings the related objects along
-    * `GET /flex-objects/{type}/{key}/related/{name}` lists the objects a relation leads to, in either direction, as the related directory's own list
-    * Deletes follow each relation's `on_delete` and are checked before anything is written: a blocked delete answers 409 `flex_restricted` with what still points at the object, one that is too large 409 `flex_delete_too_large`, and one that would change objects the caller may not change 403 `flex_delete_forbidden`. Batch delete reports these per key
+    * Relations (`type: relation` fields, Grav 2.2.43): every object carries its label in `__label` and the key and label of each related object in `__related`, and `include=` brings the related objects along. Labels are built only from fields the caller may see
+    * `GET /flex-objects/{type}/{key}/related/{name}` lists the objects a relation leads to, in either direction, as the related directory's own list. A relation the caller may not follow answers 404 like an unknown one
+    * Deletes follow each relation's `on_delete` and are checked before anything is written: a blocked delete answers 409 `flex_restricted` with what still points at the object, one that is too large 409 `flex_delete_too_large`, and one that would change objects the caller may not change 403 `flex_delete_forbidden` (changing accounts needs a super admin, and a relation field the caller can't see is never cleared for it). Batch delete reports these per key, and the deletes of one batch change at most 500 other objects together
     * `GET /flex-objects/{type}/{key}/references` says what deleting an object would block, clear or also delete
     * Directory metadata lists `relations` (each relation field, and the relations pointing at the directory with their panel), relation fields with the directory they point at, and index fields
     * Filters and sorting on relation fields and `index: true` fields read the directory index, so only the page of objects is loaded, and `filters[field][in]=a,b` matches any of several keys

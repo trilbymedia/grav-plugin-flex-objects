@@ -9,6 +9,7 @@ use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexIndex;
+use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\FlexRestrictException;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
@@ -84,6 +85,9 @@ class FlexApiController extends AbstractApiController
 
     /** Objects a delete answer lists by key and label per relation; the rest are counted. */
     private const DELETE_ITEM_LIMIT = 10;
+
+    /** Most other objects the deletes of one batch request may update or delete, all keys together. */
+    private const BATCH_DELETE_WRITE_LIMIT = 500;
 
     /** A storage key used only to ask the storage where an object's files would go. */
     private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
@@ -855,7 +859,7 @@ class FlexApiController extends AbstractApiController
             $filters = array_diff_key($filters, $byIndex);
         }
         if ($filters) {
-            $collection = $this->applyFilters($collection, $filters, $access);
+            $collection = $this->applyFilters($collection, $filters, $access, $this->relationFields($directory));
         }
 
         // Search the directory's search fields the caller may read; with none of those left there is no search.
@@ -869,7 +873,7 @@ class FlexApiController extends AbstractApiController
         // A field the caller chose is sorted by the value filters see, an array counting as empty; the directory's
         // own order and the storage properties sort as the collection does.
         if ($byValue) {
-            $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder, $collection instanceof FlexIndex && in_array($sortField, $indexed, true));
+            $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder, $collection instanceof FlexIndex && in_array($sortField, $indexed, true), $this->relationFields($directory)[(string) $sortField] ?? null);
         } elseif (is_string($sortField) && $sortField !== '') {
             $collection = $collection->sort([$sortField => $sortOrder]);
         }
@@ -900,7 +904,9 @@ class FlexApiController extends AbstractApiController
 
     /**
      * Index fields the entries of an index carry, so filters and sorting on them can read the index. None when the
-     * list is no longer an index (a site filter loaded it) or the storage keeps no index fields.
+     * list is no longer an index (a site filter loaded it) or the storage keeps no index fields. A field some entry
+     * lacks, or holds a value the index could not store (core lists it under `__unindexed`, a map for example), is
+     * left out: filters and sorting on it read the objects, so both ways find the same rows.
      *
      * @return list<string>
      */
@@ -916,7 +922,26 @@ class FlexApiController extends AbstractApiController
             return $first === false ? $directory->getIndexFields() : [];
         }
 
-        return array_values(array_filter($directory->getIndexFields(), static fn (string $field): bool => array_key_exists($field, $first)));
+        $unindexed = defined(FlexIndex::class . '::UNINDEXED') ? FlexIndex::UNINDEXED : '__unindexed';
+        $fields = array_fill_keys(array_map('strval', $directory->getIndexFields()), true);
+        foreach ($entries as $entry) {
+            if (!is_array($entry)) {
+                return [];
+            }
+            foreach (array_keys($fields) as $field) {
+                if (!array_key_exists($field, $entry)) {
+                    unset($fields[$field]);
+                }
+            }
+            foreach ((array) ($entry[$unindexed] ?? []) as $field) {
+                unset($fields[(string) $field]);
+            }
+            if ($fields === []) {
+                break;
+            }
+        }
+
+        return array_keys($fields);
     }
 
     /**
@@ -953,7 +978,7 @@ class FlexApiController extends AbstractApiController
      * before strings, and equal values keep the order of their keys. `$fromIndex` reads the values from the index
      * entries of an index field instead of the objects.
      */
-    private function sortByValue(FlexCollectionInterface $collection, string $field, string $order, bool $fromIndex = false): FlexCollectionInterface
+    private function sortByValue(FlexCollectionInterface $collection, string $field, string $order, bool $fromIndex = false, ?FlexRelation $relation = null): FlexCollectionInterface
     {
         $values = [];
         if ($fromIndex && $collection instanceof FlexIndex) {
@@ -962,7 +987,7 @@ class FlexApiController extends AbstractApiController
             }
         } else {
             foreach ($collection as $key => $object) {
-                $values[(string) $key] = self::sortValue($this->getObjectValue($object, $field));
+                $values[(string) $key] = self::sortValue($this->comparedValue($object, $field, $relation));
             }
         }
 
@@ -1280,7 +1305,7 @@ class FlexApiController extends AbstractApiController
         try {
             $object->delete();
         } catch (FlexRestrictException $e) {
-            return $this->refusalResponse($this->refusalFromException($e, $request));
+            return $this->refusalResponse($this->refusalFromException($e, $object, $request));
         }
 
         $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
@@ -1368,6 +1393,10 @@ class FlexApiController extends AbstractApiController
      * Body: `{ action: 'delete'|'update', keys: string[], data?: object }`. The permission for the action is checked
      * once; every key is then handled on its own, so one failure does not stop the rest. Answers 200 with
      * `{ results: [{key, ok, error?}], ok, failed }` even when some keys failed.
+     *
+     * Deletes are checked as a single delete is, each key planned once, and together may change at most
+     * {@see BATCH_DELETE_WRITE_LIMIT} other objects: the key that would go past it, and every key after it, answers
+     * `flex_delete_too_large` without running. The objects blocked keys list are loaded in one batch per directory.
      */
     public function batch(ServerRequestInterface $request): ResponseInterface
     {
@@ -1411,6 +1440,12 @@ class FlexApiController extends AbstractApiController
         $results = [];
         $ok = 0;
         $invalidates = ['flex-objects:' . $type . ':list'];
+        // Deletes: the other objects changed so far, whether the batch went past its limit, and the results whose
+        // blockers are still plan entries (described together at the end).
+        $planned = 0;
+        $capped = false;
+        $blocked = [];
+        $refused = static fn (string $key, array $refusal): array => ['key' => $key, 'ok' => false, 'error' => $refusal['detail']] + array_diff_key($refusal, ['status' => 1, 'detail' => 1]);
         foreach ($keys as $key) {
             $object = $key !== '' ? $directory->getObject($key) : null;
             if (!$object) {
@@ -1420,12 +1455,26 @@ class FlexApiController extends AbstractApiController
 
             try {
                 if ($action === 'delete') {
-                    $refusal = $this->deleteRefusal($object, $request);
+                    $plan = $capped ? null : $this->planDelete($object);
+                    if ($plan === null || (!$plan['blocked'] && !$plan['too_large'] && $planned + $plan['writes'] > self::BATCH_DELETE_WRITE_LIMIT)) {
+                        $capped = true;
+                        $results[] = $refused($key, [
+                            'code' => 'flex_delete_too_large',
+                            'detail' => sprintf("%s wasn't deleted: together the deletes of one request may change at most %d other items.", $this->deleteLabel($object, $request), self::BATCH_DELETE_WRITE_LIMIT),
+                            'writes' => $plan['writes'] ?? 0,
+                        ]);
+                        continue;
+                    }
+                    $refusal = $this->deleteRefusal($object, $request, $plan, false);
                     if ($refusal !== null) {
-                        $results[] = ['key' => $key, 'ok' => false, 'error' => $refusal['detail']] + array_diff_key($refusal, ['status' => 1, 'detail' => 1]);
+                        if (isset($refusal['blockers'])) {
+                            $blocked[count($results)] = $refusal['blockers'];
+                        }
+                        $results[] = $refused($key, $refusal);
                         continue;
                     }
                     $object->delete();
+                    $planned += $plan['writes'];
                     $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
                     $invalidates[] = 'flex-objects:' . $type . ':delete:' . $key;
                 } else {
@@ -1438,12 +1487,21 @@ class FlexApiController extends AbstractApiController
                 $results[] = ['key' => $key, 'ok' => true];
                 $ok++;
             } catch (FlexRestrictException $e) {
-                $refusal = $this->refusalFromException($e, $request);
-                $results[] = ['key' => $key, 'ok' => false, 'error' => $refusal['detail']] + array_diff_key($refusal, ['status' => 1, 'detail' => 1]);
+                $refusal = $this->refusalFromException($e, $object, $request, false);
+                if (isset($refusal['blockers'])) {
+                    $blocked[count($results)] = $refusal['blockers'];
+                }
+                $results[] = $refused($key, $refusal);
             } catch (\Throwable $e) {
                 // Validation messages come with HTML for the classic admin; the results are plain text.
                 $error = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($e->getMessage()), ENT_QUOTES)) ?? '');
                 $results[] = ['key' => $key, 'ok' => false, 'error' => $error];
+            }
+        }
+
+        if ($blocked) {
+            foreach (array_combine(array_keys($blocked), $this->describeReferrerGroups(array_values($blocked), $request)) as $i => $described) {
+                $results[$i]['blockers'] = $described;
             }
         }
 
@@ -2572,14 +2630,15 @@ class FlexApiController extends AbstractApiController
 
     /**
      * @param array<string, array<string, mixed>> $filters Parsed by {@see ListFilters::parse()}.
+     * @param array<string, FlexRelation> $relations Relation fields of the directory, read as the index stores them.
      */
-    private function applyFilters(FlexCollectionInterface $collection, array $filters, FieldAccess $access): FlexCollectionInterface
+    private function applyFilters(FlexCollectionInterface $collection, array $filters, FieldAccess $access, array $relations = []): FlexCollectionInterface
     {
-        return $collection->filter(function (FlexObjectInterface $object) use ($filters, $access): bool {
+        return $collection->filter(function (FlexObjectInterface $object) use ($filters, $access, $relations): bool {
             foreach ($filters as $field => $conditions) {
                 $field = (string) $field;
                 // The value as a column would return it: an array without the blocked paths inside it.
-                $value = $access->columnValue($field, $this->getObjectValue($object, $field));
+                $value = $access->columnValue($field, $this->comparedValue($object, $field, $relations[$field] ?? null));
                 if (!ListFilters::matches($value, $conditions, $access->kind($field) === 'boolean')) {
                     return false;
                 }
@@ -2587,6 +2646,18 @@ class FlexApiController extends AbstractApiController
 
             return true;
         });
+    }
+
+    /**
+     * An object's value for a field as filters and sorting compare it. A relation field is read the way core's index
+     * stores it ({@see FlexRelation::indexValue()}: string keys, a comma-separated string split into a list), so a
+     * filter or a sort on it finds the same rows in the same order whether it reads the index or the objects.
+     */
+    private function comparedValue(FlexObjectInterface $object, string $field, ?FlexRelation $relation): mixed
+    {
+        $value = $this->getObjectValue($object, $field);
+
+        return $relation !== null ? FlexRelation::indexValue($value, $relation->multiple) : $value;
     }
 
     /**

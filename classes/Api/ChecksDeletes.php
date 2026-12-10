@@ -29,21 +29,18 @@ trait ChecksDeletes
 {
     /**
      * GET /flex-objects/{type}/{key}/references — What deleting the object would change: what blocks it, what it
-     * clears and what it also deletes. Needs `delete` on {type}.
+     * clears and what it also deletes. Needs what the delete needs: `delete` on {type}, through the generic routes
+     * (never the account and group directories, whose deletes have their own endpoints).
      */
     public function references(ServerRequestInterface $request): ResponseInterface
     {
         $directory = $this->resolveDirectory($this->getRouteParam($request, 'type'));
+        $this->assertGenericWriteAllowed($directory);
         $this->requireFlexPermission($request, $directory, 'delete');
         $object = $this->resolveObject($directory, $request);
 
         $plan = $this->planDelete($object);
-        $relations = [];
-        foreach (['blockers', 'nullified', 'cascaded'] as $group) {
-            foreach ($plan[$group] as $entry) {
-                $relations[] = $this->describeReferrers($entry, $request, true);
-            }
-        }
+        $relations = array_merge(...$this->describeReferrerGroups([$plan['blockers'], $plan['nullified'], $plan['cascaded']], $request, true));
 
         return ApiResponse::create(['blocked' => $plan['blocked'], 'writes' => $plan['writes'], 'relations' => $relations]);
     }
@@ -72,17 +69,36 @@ trait ChecksDeletes
     }
 
     /**
+     * How a delete answer names the object: its label as the caller sees it ({@see labeler()}), the key for a
+     * caller who may not list the directory.
+     */
+    private function deleteLabel(FlexObjectInterface $object, ServerRequestInterface $request): string
+    {
+        return $this->labeler($object->getFlexDirectory(), $request)($object);
+    }
+
+    /**
      * Why the caller can't delete the object, or null when it can: the status and problem fields of the answer.
      *
+     * The writes a delete makes elsewhere need the caller's permissions there: `update` for the objects it clears a
+     * relation on, `delete` for the ones it deletes, a super admin for any account it changes, and a relation field
+     * the caller may not see (`security@`, a secret) is never cleared on its behalf.
+     *
+     * With `$describe` false a `flex_restricted` refusal keeps the plan's blocker entries, for
+     * {@see describeReferrerGroups()} to describe several refusals in one go.
+     *
+     * @param array<string, mixed>|null $plan The plan of the object when the caller has it already.
      * @return array{status: int, code: string, detail: string}|null
      */
-    private function deleteRefusal(FlexObjectInterface $object, ServerRequestInterface $request): ?array
+    private function deleteRefusal(FlexObjectInterface $object, ServerRequestInterface $request, ?array $plan = null, bool $describe = true): ?array
     {
-        $plan = $this->planDelete($object);
-        $label = $this->objectLabel($object->getFlexDirectory(), $object);
+        $plan ??= $this->planDelete($object);
+        $label = $this->deleteLabel($object, $request);
 
         if ($plan['blocked']) {
-            return $this->restrictedRefusal("{$label} can't be deleted while other items point to it.", $plan['blockers'], $request);
+            $detail = "{$label} can't be deleted while other items point to it.";
+
+            return $describe ? $this->restrictedRefusal($detail, $plan['blockers'], $request) : ['status' => 409, 'code' => 'flex_restricted', 'detail' => $detail, 'blockers' => $plan['blockers']];
         }
         if ($plan['too_large']) {
             return [
@@ -96,14 +112,28 @@ trait ChecksDeletes
         // Nullified objects are saved and cascaded ones deleted through core, accounts and groups included, so the
         // caller's permissions in those directories decide, not the routes they have.
         $directories = [];
+        $super = null;
         foreach (['nullified' => 'update', 'cascaded' => 'delete'] as $group => $action) {
             foreach ($plan[$group] as $entry) {
                 $type = $entry['relation']->sourceType;
-                $source = $this->getFlex()->getDirectory($type);
-                if (isset($directories["{$type}.{$action}"]) || ($source && $this->hasFlexPermission($request, $source, $action))) {
+                $id = "{$type}.{$action}";
+                if (isset($directories[$id])) {
                     continue;
                 }
-                $directories["{$type}.{$action}"] = ['type' => $type, 'action' => $action, 'title' => $source ? $this->directoryTitle($source) : $type];
+                $source = $this->getFlex()->getDirectory($type);
+                $allowed = $source !== null && $this->hasFlexPermission($request, $source, $action);
+                // Accounts: only a super admin changes them this way, as the accounts API decides who may change
+                // a super admin's account.
+                if ($allowed && $type === 'user-accounts') {
+                    $allowed = $super ??= $this->isSuperWithinScope($request);
+                }
+                // A relation field the caller can not see is not cleared on its behalf.
+                if ($allowed && $action === 'update' && $this->fieldInfo($source, $request)['access']->isBlocked($entry['relation']->field)) {
+                    $allowed = false;
+                }
+                if (!$allowed) {
+                    $directories[$id] = ['type' => $type, 'action' => $action, 'title' => $source ? $this->directoryTitle($source) : $type];
+                }
             }
         }
         if ($directories) {
@@ -124,12 +154,7 @@ trait ChecksDeletes
      */
     private function restrictedRefusal(string $detail, array $blockers, ServerRequestInterface $request): array
     {
-        $list = [];
-        foreach ($blockers as $entry) {
-            $list[] = $this->describeReferrers($entry, $request);
-        }
-
-        return ['status' => 409, 'code' => 'flex_restricted', 'detail' => $detail, 'blockers' => $list];
+        return ['status' => 409, 'code' => 'flex_restricted', 'detail' => $detail, 'blockers' => $this->describeReferrerGroups([$blockers], $request)[0]];
     }
 
     /**
@@ -146,50 +171,101 @@ trait ChecksDeletes
     }
 
     /**
+     * The refusal for core refusing a delete while it ran. Core's message names the object by its full label, so the
+     * detail is written again with the label this caller may see.
+     *
      * @return array{status: int, code: string, detail: string}
      */
-    private function refusalFromException(FlexRestrictException $e, ServerRequestInterface $request): array
+    private function refusalFromException(FlexRestrictException $e, FlexObjectInterface $object, ServerRequestInterface $request, bool $describe = true): array
     {
+        $label = $this->deleteLabel($object, $request);
         if ($e->getReason() === FlexRestrictException::TOO_LARGE) {
-            return ['status' => 409, 'code' => 'flex_delete_too_large', 'detail' => $e->getMessage(), 'writes' => $e->getWrites()];
+            return [
+                'status' => 409,
+                'code' => 'flex_delete_too_large',
+                'detail' => sprintf("%s can't be deleted: it would change more than %d other items.", $label, FlexDeletePlan::MAX_WRITES),
+                'writes' => $e->getWrites(),
+            ];
         }
 
-        return $this->restrictedRefusal($e->getMessage(), $e->getBlockers(), $request);
+        $detail = "{$label} can't be deleted while other items point to it.";
+
+        return $describe ? $this->restrictedRefusal($detail, $e->getBlockers(), $request) : ['status' => 409, 'code' => 'flex_restricted', 'detail' => $detail, 'blockers' => $e->getBlockers()];
     }
 
     /**
-     * One relation of a delete plan: which directory and field point at the object, how many objects, and the first
-     * of them by key and label when the caller may list that directory and filter it by that field (so they are
-     * objects the caller could find on its own).
+     * Relations of delete plans, described for the caller: which directory and field point at the object, how many
+     * objects, and the first of them by key and label when the caller may list that directory and filter it by that
+     * field (so they are objects the caller could find on its own). The objects of every group are loaded in one
+     * batch per directory.
      *
-     * @param array{relation: FlexRelation, keys: list<string>, count: int} $entry
-     * @return array<string, mixed>
+     * @param list<list<array{relation: FlexRelation, keys: list<string>, count: int}>> $groups
+     * @return list<list<array<string, mixed>>> The groups in the same order.
      */
-    private function describeReferrers(array $entry, ServerRequestInterface $request, bool $details = false): array
+    private function describeReferrerGroups(array $groups, ServerRequestInterface $request, bool $details = false): array
     {
-        $relation = $entry['relation'];
-        $source = $this->getFlex()->getDirectory($relation->sourceType);
-        $item = [
-            'relation' => $relation->inverse ?? $relation->name,
-            'type' => $relation->sourceType,
-            'field' => $relation->field,
-            'title' => $source ? $this->directoryTitle($source) : $relation->sourceType,
-        ];
-        if ($details) {
-            $item['on_delete'] = $relation->onDelete;
-            $label = $source ? ($source->getBlueprint()->schema()->get($relation->field)['label'] ?? null) : null;
-            if (is_string($label) && $label !== '') {
-                $item['field_label'] = $this->translateLabel($label);
-            }
-        }
-        $item += ['count' => $entry['count'], 'items' => []];
-
-        if ($source && $this->mayList($source, $request) && $this->mayFilterRelation($source, $relation, $request)) {
-            foreach ($this->loadByKeys($source, array_slice($entry['keys'], 0, self::DELETE_ITEM_LIMIT)) as $key => $object) {
-                $item['items'][] = ['key' => (string) $key, 'label' => $this->objectLabel($source, $object)];
+        // Which sources may show their objects, and the keys to load from each.
+        $visible = [];
+        $wanted = [];
+        foreach ($groups as $entries) {
+            foreach ($entries as $entry) {
+                $relation = $entry['relation'];
+                $id = $relation->sourceType . '.' . $relation->field;
+                if (!isset($visible[$id])) {
+                    $source = $this->getFlex()->getDirectory($relation->sourceType);
+                    $visible[$id] = $source && $this->mayList($source, $request) && $this->mayFilterRelation($source, $relation, $request);
+                }
+                if ($visible[$id]) {
+                    foreach (array_slice($entry['keys'], 0, self::DELETE_ITEM_LIMIT) as $key) {
+                        $wanted[$relation->sourceType][(string) $key] = true;
+                    }
+                }
             }
         }
 
-        return $item;
+        $loaded = [];
+        $labels = [];
+        foreach ($wanted as $type => $keys) {
+            $source = $this->getFlex()->getDirectory($type);
+            $loaded[$type] = $this->loadByKeys($source, array_map('strval', array_keys($keys)));
+            $labels[$type] = $this->labeler($source, $request);
+        }
+
+        $result = [];
+        foreach ($groups as $entries) {
+            $list = [];
+            foreach ($entries as $entry) {
+                $relation = $entry['relation'];
+                $type = $relation->sourceType;
+                $source = $this->getFlex()->getDirectory($type);
+                $item = [
+                    'relation' => $relation->inverse ?? $relation->name,
+                    'type' => $type,
+                    'field' => $relation->field,
+                    'title' => $source ? $this->directoryTitle($source) : $type,
+                ];
+                if ($details) {
+                    $item['on_delete'] = $relation->onDelete;
+                    $fieldLabel = $source ? ($source->getBlueprint()->schema()->get($relation->field)['label'] ?? null) : null;
+                    if (is_string($fieldLabel) && $fieldLabel !== '') {
+                        $item['field_label'] = $this->translateLabel($fieldLabel);
+                    }
+                }
+                $item += ['count' => $entry['count'], 'items' => []];
+
+                if ($visible[$type . '.' . $relation->field]) {
+                    foreach (array_slice($entry['keys'], 0, self::DELETE_ITEM_LIMIT) as $key) {
+                        $object = $loaded[$type][(string) $key] ?? null;
+                        if ($object !== null) {
+                            $item['items'][] = ['key' => (string) $key, 'label' => $labels[$type]($object)];
+                        }
+                    }
+                }
+                $list[] = $item;
+            }
+            $result[] = $list;
+        }
+
+        return $result;
     }
 }

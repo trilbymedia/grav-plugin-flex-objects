@@ -12,6 +12,7 @@ use Grav\Plugin\Api\Exceptions\NotFoundException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use function array_slice;
+use function count;
 use function in_array;
 use function is_array;
 use function is_string;
@@ -90,9 +91,70 @@ trait ServesRelations
             && $this->hasFlexPermission($request, $directory, 'list');
     }
 
-    private function objectLabel(FlexDirectory $directory, FlexObjectInterface $object): string
+    /**
+     * How this caller sees the objects of a directory by name: core's label ({@see FlexDirectory::getObjectLabel()})
+     * built only from fields the caller may see there, the paths its {@see FieldAccess} blocks left out and, without
+     * `read`, everything but the list columns. A caller who may not list the directory gets the key, and so does
+     * one whose label would need a field it can not see. Worked out once per directory and request.
+     *
+     * @return \Closure(FlexObjectInterface): string
+     */
+    private function labeler(FlexDirectory $directory, ServerRequestInterface $request): \Closure
     {
-        return method_exists($directory, 'getObjectLabel') ? $directory->getObjectLabel($object) : (string) $object->getKey();
+        $keyOnly = static fn (FlexObjectInterface $object): string => (string) $object->getKey();
+        if (!self::labelsTakeReader() || !$this->mayList($directory, $request)) {
+            return $keyOnly;
+        }
+
+        $access = $this->fieldInfo($directory, $request)['access'];
+        $mayRead = $this->hasFlexPermission($request, $directory, 'read') && !$access->hasFailed();
+        $visible = static function (string $field) use ($access, $mayRead): bool {
+            if (!FieldAccess::isPlainName($field) || $access->isBlocked($field)) {
+                return false;
+            }
+            if ($mayRead) {
+                return true;
+            }
+            // A list column, or a path inside one (the column returns it, stripped of what is blocked).
+            $parts = explode('.', $field);
+            for ($i = count($parts); $i > 0; $i--) {
+                if ($access->isListColumn(implode('.', array_slice($parts, 0, $i)))) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        return function (FlexObjectInterface $object) use ($directory, $visible): string {
+            $reader = function (string $field) use ($object, $visible): mixed {
+                if ($field === 'key') {
+                    return $object->getKey();
+                }
+
+                return $visible($field) ? $this->getObjectValue($object, $field) : null;
+            };
+
+            return $directory->getObjectLabel($object, $reader);
+        };
+    }
+
+    /**
+     * Whether core's object label takes a value reader (Grav 2.2.43). Without one a label could use any field, so
+     * the API answers keys instead.
+     */
+    private static function labelsTakeReader(): bool
+    {
+        static $takes = null;
+        if ($takes === null) {
+            try {
+                $takes = (new \ReflectionMethod(FlexDirectory::class, 'getObjectLabel'))->getNumberOfParameters() > 1;
+            } catch (\ReflectionException $e) {
+                $takes = false;
+            }
+        }
+
+        return $takes;
     }
 
     private function directoryTitle(FlexDirectory $directory): string
@@ -192,8 +254,10 @@ trait ServesRelations
         }
 
         $loaded = [];
+        $labels = [];
         foreach ($wanted as $type => $batch) {
             $loaded[$type] = $this->loadByKeys($batch['directory'], array_map('strval', array_keys($batch['keys'] ?? [])));
+            $labels[$type] = $this->labeler($batch['directory'], $request);
         }
 
         // The included objects, serialized once per target directory.
@@ -215,6 +279,7 @@ trait ServesRelations
             $included[$type] = ($included[$type] ?? []) + $this->includedObjects($target, $members, $request);
         }
 
+        $label = $this->labeler($directory, $request);
         $result = [];
         foreach ($objects as $object) {
             $objectKey = (string) $object->getKey();
@@ -228,7 +293,7 @@ trait ServesRelations
                     if ($target !== null && $i < self::RELATED_LABEL_LIMIT) {
                         $found = $loaded[$type][$key] ?? null;
                         if ($found !== null) {
-                            $stub['label'] = $this->objectLabel($target, $found);
+                            $stub['label'] = $labels[$type]($found);
                         } else {
                             $stub['missing'] = true;
                         }
@@ -241,7 +306,7 @@ trait ServesRelations
                 $related[$field] = $relation->multiple ? $stubs : ($stubs[0] ?? null);
             }
 
-            $result[$objectKey] = ['__label' => $this->objectLabel($directory, $object)];
+            $result[$objectKey] = ['__label' => $label($object)];
             if ($relations !== []) {
                 $result[$objectKey]['__related'] = $related;
             }
@@ -334,12 +399,7 @@ trait ServesRelations
         }
 
         $inverse = [];
-        foreach ($this->getFlex()->getInverseRelations($directory->getFlexType()) as $name => $relation) {
-            $source = $this->getFlex()->getDirectory($relation->sourceType);
-            if (!$source || !$source->isEnabled() || !$this->mayList($source, $request) || !$this->mayFilterRelation($source, $relation, $request)) {
-                continue;
-            }
-
+        foreach ($this->usableInverseRelations($directory, $request) as $name => [$relation, $source]) {
             $title = $this->directoryTitle($source);
             $panel = $this->normalizeDetailConfig($directory, [
                 'enabled'  => true,
@@ -374,7 +434,9 @@ trait ServesRelations
      * - Inverse (`name` is an inverse name on `{type}`): the source objects whose field holds `{key}`. The caller has
      *   to list the source and filter it by that field.
      *
-     * A caller who may not list `{type}` gets a 404, so the route tells nothing about which keys exist.
+     * A caller who may not list `{type}` gets a 404, so the route tells nothing about which keys exist. A name the
+     * caller may not use is a 404 too, the same as an unknown one, and lists only the relations it may use: a
+     * relation to or from a directory the caller can not see is never named, nor the permission it lacks.
      */
     public function related(ServerRequestInterface $request): ResponseInterface
     {
@@ -388,38 +450,71 @@ trait ServesRelations
         $name = (string) $this->getRouteParam($request, 'name');
         $path = $type . '/' . rawurlencode($key) . '/related/' . rawurlencode($name);
 
-        $access = $this->fieldInfo($directory, $request)['access'];
-        $mayRead = $this->hasFlexPermission($request, $directory, 'read');
-        $mayUse = static fn (string $field): bool => !$access->isBlocked($field) && ($mayRead || $access->isListColumn($field));
-
-        $forward = $this->relationFields($directory)[$name] ?? null;
-        if ($forward !== null && $mayUse($name)) {
-            $target = $this->targetDirectory($forward);
-            if ($target === null) {
-                throw new NotFoundException("Flex directory '{$forward->targetType}' not found or not enabled.");
-            }
-            $this->requireFlexPermission($request, $target, 'list');
-            $keys = FlexRelation::keysFromValue($this->getObjectValue($object, $name), $forward->multiple);
+        $forward = $this->usableForwardRelations($directory, $request);
+        if (isset($forward[$name])) {
+            [$relation, $target] = $forward[$name];
+            $keys = FlexRelation::keysFromValue($this->getObjectValue($object, $name), $relation->multiple);
 
             return $this->listResponse($target, $request, ['keys' => $keys, 'keep_order' => true], [
-                'related' => ['name' => $name, 'direction' => 'forward', 'type' => $target->getFlexType(), 'field' => $forward->field, 'multiple' => $forward->multiple],
+                'related' => ['name' => $name, 'direction' => 'forward', 'type' => $target->getFlexType(), 'field' => $relation->field, 'multiple' => $relation->multiple],
             ], $path);
         }
 
-        $inverse = $this->getFlex()->getInverseRelations($type);
-        $relation = $inverse[$name] ?? null;
-        $source = $relation !== null ? $this->getFlex()->getDirectory($relation->sourceType) : null;
-        if ($relation !== null && $source !== null && $source->isEnabled()) {
-            $this->requireFlexPermission($request, $source, 'list');
-            if ($this->mayFilterRelation($source, $relation, $request)) {
-                return $this->listResponse($source, $request, ['filter' => [$relation->field => (string) $object->getKey()]], [
-                    'related' => ['name' => $name, 'direction' => 'inverse', 'type' => $source->getFlexType(), 'field' => $relation->field, 'multiple' => $relation->multiple],
-                ], $path);
+        $inverse = $this->usableInverseRelations($directory, $request);
+        if (isset($inverse[$name])) {
+            [$relation, $source] = $inverse[$name];
+
+            return $this->listResponse($source, $request, ['filter' => [$relation->field => (string) $object->getKey()]], [
+                'related' => ['name' => $name, 'direction' => 'inverse', 'type' => $source->getFlexType(), 'field' => $relation->field, 'multiple' => $relation->multiple],
+            ], $path);
+        }
+
+        $names = [...array_keys($forward), ...array_keys($inverse)];
+        throw new NotFoundException(sprintf("'%s' has no relation '%s'. Relations: %s.", $type, $name, $names !== [] ? implode(', ', $names) : 'none'));
+    }
+
+    /**
+     * Relation fields of a directory the caller may follow with the related list: the field is not blocked, the
+     * caller reads it (`read`, or `list` when it is a list column) and may list the target.
+     *
+     * @return array<string, array{0: FlexRelation, 1: FlexDirectory}>
+     */
+    private function usableForwardRelations(FlexDirectory $directory, ServerRequestInterface $request): array
+    {
+        $access = $this->fieldInfo($directory, $request)['access'];
+        $mayRead = $this->hasFlexPermission($request, $directory, 'read');
+
+        $list = [];
+        foreach ($this->relationFields($directory) as $field => $relation) {
+            if ($access->isBlocked($field) || (!$mayRead && !$access->isListColumn($field))) {
+                continue;
+            }
+            $target = $this->targetDirectory($relation);
+            if ($target !== null && $this->mayList($target, $request)) {
+                $list[$field] = [$relation, $target];
             }
         }
 
-        $names = [...array_filter(array_keys($this->relationFields($directory)), $mayUse), ...array_keys($inverse)];
-        throw new NotFoundException(sprintf("'%s' has no relation '%s'. Relations: %s.", $type, $name, $names !== [] ? implode(', ', $names) : 'none'));
+        return $list;
+    }
+
+    /**
+     * Inverse relations of a directory the caller may follow: those the metadata lists (the caller may list the
+     * source and filter it by the relation field).
+     *
+     * @return array<string, array{0: FlexRelation, 1: FlexDirectory}>
+     */
+    private function usableInverseRelations(FlexDirectory $directory, ServerRequestInterface $request): array
+    {
+        $list = [];
+        foreach ($this->getFlex()->getInverseRelations($directory->getFlexType()) as $name => $relation) {
+            $source = $this->getFlex()->getDirectory($relation->sourceType);
+            if ($source && $source->isEnabled() && $this->mayList($source, $request) && $this->mayFilterRelation($source, $relation, $request)) {
+                $list[(string) $name] = [$relation, $source];
+            }
+        }
+
+        return $list;
     }
 
     /**
@@ -436,19 +531,31 @@ trait ServesRelations
 
     /**
      * A write that changes a relation field needs `list` on the target, so a writer can not find out which keys
-     * exist in a directory it can not see (an unknown key is a validation error). An unchanged value always passes.
+     * exist in a directory it can not see (an unknown key is a validation error). An unchanged value passes, but
+     * only for a field the caller may read: for one it can not (blocked, or neither `read` nor a list column) any
+     * value sent counts as a change, so the answer never tells whether a guess matched the stored value.
      *
      * @param array<string, mixed> $body
      */
     private function assertRelationChangesAllowed(FlexDirectory $directory, ?FlexObjectInterface $object, array $body, ServerRequestInterface $request): void
     {
+        $access = null;
+        $mayRead = null;
         foreach ($this->relationFields($directory) as $field => $relation) {
             if (!$this->bodyHasField($body, $field)) {
                 continue;
             }
-            $new = FlexRelation::keysFromValue($this->bodyGetField($body, $field), $relation->multiple);
-            $old = $object !== null ? FlexRelation::keysFromValue($this->getObjectValue($object, $field), $relation->multiple) : [];
-            if ($new !== $old && !$this->mayList($this->targetDirectory($relation), $request)) {
+            $access ??= $this->fieldInfo($directory, $request)['access'];
+            $mayRead ??= $this->hasFlexPermission($request, $directory, 'read') && !$access->hasFailed();
+            $readable = !$access->isBlocked($field) && ($mayRead || $access->isListColumn($field));
+
+            $changed = true;
+            if ($readable) {
+                $new = FlexRelation::keysFromValue($this->bodyGetField($body, $field), $relation->multiple);
+                $old = $object !== null ? FlexRelation::keysFromValue($this->getObjectValue($object, $field), $relation->multiple) : [];
+                $changed = $new !== $old;
+            }
+            if ($changed && !$this->mayList($this->targetDirectory($relation), $request)) {
                 throw new ForbiddenException("Changing '{$field}' needs permission to list '{$relation->targetType}'.");
             }
         }

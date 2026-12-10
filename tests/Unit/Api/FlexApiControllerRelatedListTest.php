@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Grav\Plugin\FlexObjects\Tests\Unit\Api;
 
-use Grav\Plugin\Api\Exceptions\ForbiddenException;
 use Grav\Plugin\Api\Exceptions\NotFoundException;
 use Grav\Plugin\FlexObjects\Api\FlexApiController;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -176,9 +175,12 @@ class FlexApiControllerRelatedListTest extends TestCase
             self::assertStringContainsString("'hobbit' not found", $e->getMessage());
         }
 
-        // Forward: list on the target.
+        // Forward: list on the target. Without it the name is unknown, never a 403 naming the target's permission,
+        // and the 404 lists only the relations the caller may follow (none here: reviews needs list on reviews).
         $this->caller('flex.books.list', 'flex.books.read');
-        $this->expectForbidden(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'author']));
+        $message = $this->expectNotFound(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'author']));
+        self::assertStringEndsWith('Relations: none.', $message);
+        self::assertStringNotContainsString('flex.authors', $message);
 
         // Forward: a field outside the list columns needs read on the object's directory.
         $this->caller('flex.books.list', 'flex.authors.list');
@@ -186,9 +188,12 @@ class FlexApiControllerRelatedListTest extends TestCase
         self::assertSame(200, $status);
         $this->expectNotFound(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'editor']));
 
-        // Inverse: list on the source.
-        $this->caller('flex.books.list', 'flex.books.read');
-        $this->expectForbidden(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'reviews']));
+        // Inverse: list on the source. A hidden inverse is neither answered nor named.
+        $this->caller('flex.books.list', 'flex.books.read', 'flex.authors.list');
+        $message = $this->expectNotFound(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'reviews']));
+        self::assertStringEndsWith('Relations: author, editor.', $message);
+        $message = $this->expectNotFound(fn () => $this->call('related', ['type' => 'books', 'key' => 'hobbit', 'name' => 'bogus']));
+        self::assertStringNotContainsString('reviews', $message);
 
         // Inverse: and a field the caller may filter the source by.
         $this->site['reviews']['config']['admin.list.fields'] = ['title' => null];
@@ -200,23 +205,15 @@ class FlexApiControllerRelatedListTest extends TestCase
         self::assertSame(['r1'], array_column($body['data'], 'key'));
     }
 
-    private function expectForbidden(callable $call): void
-    {
-        try {
-            $call();
-            self::fail('Expected a 403.');
-        } catch (ForbiddenException $e) {
-            self::assertSame(403, $e->getStatusCode());
-        }
-    }
-
-    private function expectNotFound(callable $call): void
+    private function expectNotFound(callable $call): string
     {
         try {
             $call();
             self::fail('Expected a 404.');
         } catch (NotFoundException $e) {
             self::assertSame(404, $e->getStatusCode());
+
+            return $e->getMessage();
         }
     }
 }

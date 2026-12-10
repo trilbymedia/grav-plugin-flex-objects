@@ -196,7 +196,19 @@ trait RelationFixture
         $directory->method('getRelation')->willReturnCallback(fn (string $name) => $this->relationsOf($type)[$name] ?? null);
         $directory->method('getRelationFields')->willReturnCallback(fn () => array_map(static fn (FlexRelation $r) => $r->multiple, $this->relationsOf($type)));
         $directory->method('getIndexFields')->willReturnCallback(fn () => $this->site[$type]['index']);
-        $directory->method('getObjectLabel')->willReturnCallback(fn ($object) => (string) ($this->site[$type]['rows'][$object->getKey()]['title'] ?? $this->site[$type]['rows'][$object->getKey()]['name'] ?? $object->getKey()));
+        // As core with a label template of `{{ object.title }}{{ object.name }}` (or `$site[type]['label']`, a list
+        // of fields): each field read through the reader the API passes, the key when none has a value.
+        $directory->method('getObjectLabel')->willReturnCallback(function ($object, ?callable $reader = null) use ($type): string {
+            $reader ??= fn (string $field) => Utils::getDotNotation($this->site[$type]['rows'][$object->getKey()] ?? [], $field);
+            foreach ($this->site[$type]['label'] ?? ['title', 'name'] as $field) {
+                $value = $reader($field);
+                if (is_scalar($value) && (string) $value !== '') {
+                    return (string) $value;
+                }
+            }
+
+            return (string) $object->getKey();
+        });
         $directory->method('getCollectionClass')->willReturn(GenericCollection::class);
         $directory->method('createObject')->willReturnCallback(fn () => $this->objectMock($type, '', []));
         $directory->method('getCollection')->willReturnCallback(fn (?array $keys = null) => $this->index($type, $keys));
@@ -221,17 +233,27 @@ trait RelationFixture
     }
 
     /**
-     * The directory index: one entry per row with the index field values, the way core writes them.
+     * The directory index: one entry per row with the index field values, the way core writes them
+     * (FlexIndex::addIndexFields()): relation fields as FlexRelation::indexValue() reads them, a value that is not
+     * null, a scalar or a list of scalars as null with the field listed under `__unindexed`.
      *
      * @param list<string>|null $keys
      */
     private function index(string $type, ?array $keys = null): GenericIndex
     {
+        $relations = $this->relationsOf($type);
         $entries = [];
         foreach ($this->site[$type]['rows'] as $key => $row) {
             $entry = ['key' => (string) $key, 'storage_key' => (string) $key, 'storage_timestamp' => 1];
             foreach ($this->site[$type]['index'] as $field) {
-                $entry[$field] = Utils::getDotNotation($row, $field);
+                $value = Utils::getDotNotation($row, $field);
+                if (isset($relations[$field])) {
+                    $value = FlexRelation::indexValue($value, $relations[$field]->multiple);
+                } elseif (is_array($value) && (!array_is_list($value) || array_filter($value, static fn ($item) => $item !== null && !is_scalar($item)))) {
+                    $value = null;
+                    $entry['__unindexed'][] = $field;
+                }
+                $entry[$field] = $value;
             }
             $entries[(string) $key] = $entry;
         }
