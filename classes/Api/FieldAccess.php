@@ -50,19 +50,19 @@ final class FieldAccess
                     // This Grav has no such constant.
                 }
             }
-            self::$forbidden = array_values(array_unique($names));
+            self::$forbidden = array_values(array_unique(array_map('strtolower', $names)));
         }
 
         return self::$forbidden;
     }
 
     /**
-     * Whether any part of a dotted name is a forbidden one: `password`, `profile.reset`, `a.password.b`.
+     * Whether any part of a dotted name is a forbidden one: `password`, `profile.reset`, `a.password.b`. Case does not matter.
      */
     public static function isForbiddenName(string $name): bool
     {
         foreach (explode('.', $name) as $part) {
-            if (in_array($part, self::forbiddenNames(), true)) {
+            if (in_array(strtolower($part), self::forbiddenNames(), true)) {
                 return true;
             }
         }
@@ -97,14 +97,15 @@ final class FieldAccess
     }
 
     /**
-     * Whether a field name is one of the secret fields or sits below one.
+     * Whether a field name is one of the secret fields, sits below one, or holds one (a name above a secret field,
+     * whose value contains it).
      *
      * @param list<string> $secret
      */
     public static function isSecretField(string $name, array $secret): bool
     {
         foreach ($secret as $path) {
-            if ($name === $path || str_starts_with($name, $path . '.')) {
+            if ($name === $path || str_starts_with($name, $path . '.') || str_starts_with($path, $name . '.')) {
                 return true;
             }
         }
@@ -169,7 +170,7 @@ final class FieldAccess
     private static function stripForbidden(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && in_array($key, self::forbiddenNames(), true)) {
+            if (is_string($key) && in_array(strtolower($key), self::forbiddenNames(), true)) {
                 unset($data[$key]);
             } elseif (is_array($value)) {
                 $data[$key] = self::stripForbidden($value);

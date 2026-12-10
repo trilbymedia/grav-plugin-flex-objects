@@ -298,6 +298,10 @@ class FlexApiController extends AbstractApiController
         // Slice for pagination
         $objects = $collection->slice($pagination['offset'], $pagination['limit']);
 
+        // Without list columns the whole object is returned, which takes `read`; `list` alone gets the keys.
+        $mayRead = $this->isDirectoryAuthorized($directory, 'read', $this->getUser($request), $request);
+        $secret = FieldAccess::secretFields($this->schemaItems($directory));
+
         // Get list field names from config
         $listFields = array_keys($directory->getConfig('admin.list.fields') ?? []);
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
@@ -305,7 +309,7 @@ class FlexApiController extends AbstractApiController
 
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns);
+            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $secret, $mayRead);
         }
 
         return ApiResponse::paginated(
@@ -1410,17 +1414,19 @@ class FlexApiController extends AbstractApiController
     {
         return $collection->filter(function (FlexObjectInterface $object) use ($filters): bool {
             foreach ($filters as $field => $expected) {
-                $actual = $this->getObjectValue($object, $field);
-
-                if (is_array($expected)) {
-                    $expectedValues = array_map('strval', $expected);
-                    if (!in_array((string) $actual, $expectedValues, true)) {
-                        return false;
+                // A stored list (tags, a multiple select) matches when one of its values does; an array is never
+                // cast to a string.
+                $value = $this->getObjectValue($object, $field);
+                $actual = array_values(array_filter(is_array($value) ? $value : [$value], static fn ($v): bool => is_scalar($v) || $v instanceof \Stringable));
+                $expectedValues = array_map('strval', (array) $expected);
+                $matched = false;
+                foreach ($actual ?: [''] as $item) {
+                    if (in_array((string) $item, $expectedValues, true)) {
+                        $matched = true;
+                        break;
                     }
-                    continue;
                 }
-
-                if ((string) $actual !== (string) $expected) {
+                if (!$matched) {
                     return false;
                 }
             }
@@ -1433,6 +1439,9 @@ class FlexApiController extends AbstractApiController
      * Whether a client may filter on (or, with $sorting, sort by) a field of this directory: a plain dotted name of
      * a list column or a blueprint field that is not a secret one. Accounts and groups only take their list columns.
      */
+    /** Field types whose value is a list of other values or fields. */
+    private const CONTAINER_FIELD_TYPES = ['list', 'array', 'elements', 'key-value'];
+
     private function canUseListField(FlexDirectory $directory, string $name, bool $sorting): bool
     {
         if (!FieldAccess::isPlainName($name) || FieldAccess::isForbiddenName($name)) {
@@ -1441,6 +1450,13 @@ class FlexApiController extends AbstractApiController
 
         $items = $this->schemaItems($directory);
         if (FieldAccess::isSecretField($name, FieldAccess::secretFields($items))) {
+            return false;
+        }
+
+        // A field that holds other fields (a `list`, or the `_parent` container of a dotted group) has an array for
+        // a value: it can be neither compared nor sorted, and its value would carry what is inside it.
+        $item = $items[$name] ?? null;
+        if (is_array($item) && (str_starts_with((string) ($item['type'] ?? ''), '_') || in_array($item['type'] ?? null, self::CONTAINER_FIELD_TYPES, true))) {
             return false;
         }
 
@@ -1507,7 +1523,7 @@ class FlexApiController extends AbstractApiController
         return $object->getProperty($field);
     }
 
-    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail = null, array $mediaColumns = []): array
+    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail = null, array $mediaColumns = [], array $secret = [], bool $mayRead = true): array
     {
         $data = ['key' => $object->getKey()];
 
@@ -1534,11 +1550,12 @@ class FlexApiController extends AbstractApiController
                     }
                 }
             }
-        } else {
-            // No list config — return all data
+        } elseif ($mayRead) {
+            // No list config: all the data, minus the password fields and credentials every other endpoint leaves
+            // out. Only for callers who may read objects; a list-only caller gets the keys alone.
             $all = $object->jsonSerialize();
             if (is_array($all)) {
-                $data = array_merge($data, $all);
+                $data = array_merge($data, FieldAccess::stripRow($all, $secret));
             }
         }
 

@@ -88,4 +88,24 @@ class FieldAccessTest extends TestCase
             'profile' => ['name' => 'n'],
         ], $clean);
     }
+
+    #[Test]
+    public function forbidden_names_do_not_depend_on_case(): void
+    {
+        foreach (['Password', 'HASHED_PASSWORD', 'Twofa_Secret', 'profile.Reset', 'a.ACTIVATION_token.b'] as $name) {
+            self::assertTrue(FieldAccess::isForbiddenName($name), $name);
+        }
+
+        $row = FieldAccess::stripRow(['Title' => 'x', 'Twofa_Secret' => 'A', 'profile' => ['Password' => 'p', 'RESET' => 'r', 'ok' => 1]], []);
+        self::assertSame(['Title' => 'x', 'profile' => ['ok' => 1]], $row);
+    }
+
+    #[Test]
+    public function a_name_that_holds_a_secret_field_counts_as_secret(): void
+    {
+        self::assertTrue(FieldAccess::isSecretField('header', ['header.pin']));
+        self::assertTrue(FieldAccess::isSecretField('connections', ['connections.api_key']));
+        self::assertFalse(FieldAccess::isSecretField('head', ['header.pin']));
+        self::assertFalse(FieldAccess::isSecretField('header.author', ['header.pin']));
+    }
 }

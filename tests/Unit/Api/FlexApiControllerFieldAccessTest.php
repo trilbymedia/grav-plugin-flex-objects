@@ -195,6 +195,94 @@ class FlexApiControllerFieldAccessTest extends TestCase
         self::assertStringContainsString('Herbert', $body);
     }
 
+    #[Test]
+    public function fields_that_hold_other_fields_can_be_neither_filtered_nor_sorted(): void
+    {
+        $this->items += [
+            'header' => ['type' => '_parent'],
+            'connections' => ['type' => 'list'],
+            'connections.name' => ['type' => 'text'],
+            'connections.api_key' => ['type' => 'password'],
+            'tags' => ['type' => 'array'],
+            'secrets' => ['type' => '_parent'],
+            'secrets.token' => ['type' => 'text'],
+        ];
+        // Even as list columns.
+        $this->config['admin.list.fields'] += ['header' => null, 'connections' => null, 'tags' => null];
+
+        foreach (['header', 'connections', 'tags', 'secrets'] as $name) {
+            self::assertFalse($this->canUse($name, false), "filter {$name}");
+            self::assertFalse($this->canUse($name, true), "sort {$name}");
+        }
+        // The fields inside stay as they were: the plain one works, the password one does not.
+        self::assertTrue($this->canUse('header.author', true));
+        self::assertTrue($this->canUse('secrets.token', true));
+        self::assertFalse($this->canUse('connections.api_key', true));
+        // A container with no known secret inside is rejected too, whichever name it has.
+        self::assertFalse($this->canUse('secrets', true));
+    }
+
+    #[Test]
+    public function an_array_value_never_raises_a_warning_in_a_filter(): void
+    {
+        $objects = [];
+        foreach ([['k1', ['red', 'blue']], ['k2', ['green']], ['k3', ['a' => ['nested']]], ['k4', null], ['k5', 'red']] as [$key, $value]) {
+            $object = $this->createMock(FlexObject::class);
+            $object->method('getKey')->willReturn($key);
+            $object->method('getFormValue')->willReturn($value);
+            $object->method('getNestedProperty')->willReturn(null);
+            $object->method('getProperty')->willReturn($value);
+            $objects[] = $object;
+        }
+        $collection = $this->createMock(GenericCollection::class);
+        $passed = [];
+        $collection->method('filter')->willReturnCallback(function (callable $callback) use ($objects, &$passed, $collection) {
+            $passed = array_map(static fn ($o) => $o->getKey(), array_values(array_filter($objects, $callback)));
+
+            return $collection;
+        });
+
+        $apply = new ReflectionMethod($this->controller, 'applyFilters');
+        // PHPUnit fails the test on the "Array to string conversion" warning the old comparison raised.
+        $apply->invoke($this->controller, $collection, ['tags' => 'red']);
+        self::assertSame(['k1', 'k5'], $passed);
+        $apply->invoke($this->controller, $collection, ['tags' => ['green', 'blue']]);
+        self::assertSame(['k1', 'k2'], $passed);
+    }
+
+    #[Test]
+    public function a_list_without_columns_leaves_out_secret_fields_and_gives_a_list_only_caller_the_keys(): void
+    {
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $object->method('jsonSerialize')->willReturn([
+            'title' => 'Dune',
+            'pin' => '1234',
+            'Twofa_Secret' => 'JBSW',
+            'header' => ['pin' => '5678', 'author' => 'Herbert'],
+        ]);
+        $secret = \Grav\Plugin\FlexObjects\Api\FieldAccess::secretFields($this->items);
+
+        $serialize = new ReflectionMethod($this->controller, 'serializeForList');
+        self::assertSame(
+            ['key' => 'k1', 'title' => 'Dune', 'header' => ['author' => 'Herbert']],
+            $serialize->invoke($this->controller, $object, [], null, [], $secret, true),
+        );
+        self::assertSame(['key' => 'k1'], $serialize->invoke($this->controller, $object, [], null, [], $secret, false));
+    }
+
+    #[Test]
+    public function the_list_endpoint_runs_the_column_less_path_for_a_caller_who_may_read(): void
+    {
+        $this->config['admin.list.fields'] = [];
+        $this->rows = [['key' => 'k1', 'title' => 'Dune', 'pin' => '1234']];
+
+        // The mocked collection hands out no page; what matters is that the read check and the secret lookup run.
+        $response = $this->controller->index($this->request([]));
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
     private function canUse(string $name, bool $sorting): bool
     {
         return (new ReflectionMethod($this->controller, 'canUseListField'))->invoke($this->controller, $this->directory, $name, $sorting);
