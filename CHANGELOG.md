@@ -3,7 +3,7 @@
 
 1. [](#new)
     * Short-form blueprints: a title, `form.fields` and a few field hints (`list`, `search`, `filter`) give a full directory, with storage, list columns, search, menu, route and permissions filled in by Grav 2.2.43
-    * Blueprints without `config.admin` get a `flex.<type>` permission group, listed under Flex Directories; the generic `admin.flex-object.*` grants keep working for them
+    * Short-form blueprints (no `config.admin` and no `config.data.storage`) get a `flex.<type>` permission group, listed under Flex Directories; the generic `admin.flex-object.*` grants keep working for them. A full blueprint without `config.admin` keeps the generic grants it used with 1.4
     * The directories overview reports each directory's object count, last change, what the caller may do (`can`) and its export formats, and can list blueprints that are not enabled yet (`include=available`)
     * Directory metadata lists every data field with its filter control (yes/no, choice, date range, number range or text), whether the caller may export, and whether objects keep their own media
     * Typed list filters: `filters[field][from]`, `[to]`, `[contains]` and lists of accepted values, alongside the exact matches that already worked

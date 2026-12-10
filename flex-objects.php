@@ -46,7 +46,7 @@ use function is_array;
 class FlexObjectsPlugin extends Plugin
 {
     /** @var string */
-    protected const MIN_GRAV_VERSION = '1.7.0';
+    protected const MIN_GRAV_VERSION = '2.2.43';
 
     /** @var int[] */
     public $features = [
@@ -65,7 +65,10 @@ class FlexObjectsPlugin extends Plugin
      */
     public static function checkRequirements(): bool
     {
-        return version_compare(GRAV_VERSION, static::MIN_GRAV_VERSION, '>=');
+        // A development checkout of core keeps the last released version number until its own release; it qualifies
+        // once it has the Flex classes 2.2.43 brings.
+        return version_compare(GRAV_VERSION, static::MIN_GRAV_VERSION, '>=')
+            || class_exists(\Grav\Framework\Flex\FlexDeletePlan::class);
     }
 
     /**

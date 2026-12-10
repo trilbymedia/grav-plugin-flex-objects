@@ -123,7 +123,7 @@ Anything you write yourself is kept. A blueprint can mix both styles: spell out 
 
 ### Permissions
 
-A blueprint without `config.admin` gets a `flex.<type>` permission group, for example `flex.books.list` and `flex.books.update`. Grant these to a group in Admin2 under **Accounts > Groups**. The generic `admin.flex-object.<action>` grant these directories needed before 2.0 still works.
+A short-form blueprint (no `config.admin` and no `config.data.storage`) gets a `flex.<type>` permission group, for example `flex.books.list` and `flex.books.update`. Grant these to a group in Admin2 under **Accounts > Groups**. The generic `admin.flex-object.<action>` grant these directories needed before 2.0 still works. A full blueprint without `config.admin` keeps using those generic grants, as it did with 1.4.
 
 A blueprint that declares its own permissions keeps them. The contacts sample does this, so `admin.contacts.*` and `api.contacts.*` grants keep working:
 
