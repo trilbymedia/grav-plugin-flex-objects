@@ -1,0 +1,319 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Grav\Plugin\FlexObjects;
+
+use Grav\Common\Flex\Types\Generic\GenericObject;
+use Grav\Common\Grav;
+use Grav\Common\Utils;
+use Grav\Common\Yaml;
+use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use Throwable;
+use function in_array;
+use function is_array;
+use function is_string;
+
+/**
+ * Lints Flex directories: finds the mistakes that otherwise fail silently or with a vague error.
+ *
+ * Every finding is `['level' => 'error'|'warning', 'message' => string, 'hint' => string]`. Errors stop a
+ * directory from working; warnings point at something that works but probably isn't what was meant.
+ */
+class Doctor
+{
+    /** Properties every Flex object has without a form field. */
+    /** Types with their own Admin2 screens. */
+    private const DEDICATED_TYPES = ['pages', 'user-accounts', 'user-groups'];
+
+    private const BUILT_IN_PROPERTIES = ['key', 'id', 'storage_key', 'timestamp', 'storage_timestamp', 'created_timestamp', 'updated_timestamp', 'published', 'flex_key'];
+
+    public function __construct(private readonly Grav $grav)
+    {
+    }
+
+    /**
+     * Lint every directory the site uses: the blueprints listed in `plugins.flex-objects.directories` and any
+     * directory registered by another plugin or theme.
+     *
+     * @return array<string, list<array{level: string, message: string, hint: string}>> Findings by flex type.
+     */
+    public function checkAll(): array
+    {
+        $results = [];
+        $map = Flex::getLegacyBlueprintMap(false);
+        foreach ((array) $this->grav['config']->get('plugins.flex-objects.directories', []) as $url) {
+            if (!is_string($url) || $url === '') {
+                continue;
+            }
+            $url = $map[$url] ?? $url;
+            $type = Utils::basename($url, '.yaml');
+            $results[$type] = $this->checkBlueprintFile($url);
+        }
+
+        /** @var Flex|null $flex */
+        $flex = $this->grav['flex_objects'] ?? null;
+        foreach ($flex ? $flex->getDirectories() : [] as $type => $directory) {
+            if ($directory instanceof FlexDirectory) {
+                $results[$type] = $this->checkDirectory($directory);
+            }
+        }
+
+        ksort($results);
+
+        return $results;
+    }
+
+    /**
+     * Lint a blueprint file on its own: it has to exist, be readable and parse as YAML.
+     *
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    public function checkBlueprintFile(string $url): array
+    {
+        $path = $this->resolve($url);
+        if ($path === null || !is_file($path)) {
+            return [$this->error(
+                "Blueprint file {$url} is missing.",
+                'Restore the file, or remove it from plugins.flex-objects.directories.'
+            )];
+        }
+
+        if (!is_readable($path)) {
+            return [$this->error("Blueprint file {$url} can't be read.", 'Check the file permissions so the web server can read it.')];
+        }
+
+        try {
+            $content = Yaml::parse((string) file_get_contents($path));
+        } catch (Throwable $e) {
+            return [$this->error("Blueprint {$url} has a YAML error: {$e->getMessage()}", 'Fix the YAML syntax; `bin/grav yamllinter` can point at the line.')];
+        }
+
+        if (!is_array($content)) {
+            return [$this->error("Blueprint {$url} is empty or not a YAML map.", 'A Flex blueprint needs at least a `title` and `form.fields`.')];
+        }
+
+        return [];
+    }
+
+    /**
+     * Lint a registered directory.
+     *
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    public function checkDirectory(FlexDirectory $directory): array
+    {
+        $url = $directory->getBlueprintFile();
+        $items = $this->checkBlueprintFile($url);
+        if ($items !== []) {
+            return $items;
+        }
+
+        try {
+            $directory->getConfig();
+            $blueprint = $directory->getBlueprint();
+            $schema = $blueprint->schema();
+        } catch (Throwable $e) {
+            return [$this->error(
+                "Directory {$directory->getFlexType()} fails to load: {$e->getMessage()}",
+                'Check the blueprint against a working one, such as the Contacts sample.'
+            )];
+        }
+
+        $items = array_merge($items, $this->checkStorage($directory));
+
+        // A custom object class can answer for properties no form field declares (a page's `menu` or `full_route`),
+        // so only directories using the generic object class get their column and search names checked.
+        if ($this->usesGenericObject($directory)) {
+            $hasField = static function (string $name) use ($schema): bool {
+                return in_array($name, self::BUILT_IN_PROPERTIES, true) || $schema->get($name) !== null;
+            };
+
+            foreach (array_keys((array) $directory->getConfig('admin.list.fields', [])) as $name) {
+                if (!$hasField((string) $name)) {
+                    $items[] = $this->warning(
+                        "List column `{$name}` is not a field of the blueprint.",
+                        'Rename the column to a field in form.fields, or add that field.'
+                    );
+                }
+            }
+
+            foreach ((array) $directory->getConfig('data.search.fields', []) as $name) {
+                if (is_string($name) && !$hasField($name)) {
+                    $items[] = $this->warning(
+                        "Search field `{$name}` is not a field of the blueprint.",
+                        'Rename it in data.search.fields, or mark the right field with `search: true`.'
+                    );
+                }
+            }
+        }
+
+        if ($blueprint->get('config/admin/views/list') !== null) {
+            $items[] = $this->warning(
+                'The blueprint uses `admin.views.list`, the old spelling.',
+                'Rename `config.admin.views.list` to `config.admin.list`.'
+            );
+        }
+
+        // Accounts, groups and pages are managed through Admin2's own screens and `api.*` permissions; their
+        // classic `admin.*` groups being unused is normal.
+        $prefixes = array_map('strval', array_keys((array) $directory->getConfig('admin.permissions', [])));
+        if ($prefixes !== [] && !in_array($directory->getFlexType(), self::DEDICATED_TYPES, true)) {
+            $granted = array_filter($prefixes, fn (string $prefix): bool => $this->isGrantedToAnyGroup($prefix));
+            if ($granted === []) {
+                $names = '`' . implode('`, `', $prefixes) . '`';
+                $items[] = $this->warning(
+                    "No user group is granted {$names}, so only super admins can use this directory.",
+                    "Grant `{$prefixes[0]}.list` (and the other actions you need) to a group in Admin2."
+                );
+            }
+        }
+
+        return $items;
+    }
+
+    private function usesGenericObject(FlexDirectory $directory): bool
+    {
+        $class = ltrim((string) $directory->getObjectClass(), '\\');
+
+        return in_array($class, [GenericObject::class, \Grav\Framework\Flex\FlexObject::class], true);
+    }
+
+    /**
+     * @param list<array{level: string}> $items
+     * @return array{errors: int, warnings: int}
+     */
+    public static function counts(array $items): array
+    {
+        $counts = ['errors' => 0, 'warnings' => 0];
+        foreach ($items as $item) {
+            if (($item['level'] ?? '') === 'error') {
+                $counts['errors']++;
+            } else {
+                $counts['warnings']++;
+            }
+        }
+
+        return $counts;
+    }
+
+    /**
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    private function checkStorage(FlexDirectory $directory): array
+    {
+        $storage = $directory->getConfig('data.storage');
+        $class = is_array($storage) ? ($storage['class'] ?? null) : null;
+        if (is_string($class) && $class !== '') {
+            if (!class_exists($class)) {
+                return [$this->error("Storage class {$class} does not exist.", 'Check the class name in config.data.storage.class, or leave it out to use SimpleStorage.')];
+            }
+            if (!is_a($class, FlexStorageInterface::class, true)) {
+                return [$this->error("Storage class {$class} is not a FlexStorageInterface.", 'Use one of the Flex storage classes, such as SimpleStorage or FolderStorage.')];
+            }
+        }
+
+        try {
+            $path = $directory->getStorageFolder();
+        } catch (Throwable $e) {
+            return [$this->error("Storage of {$directory->getFlexType()} can't be opened: {$e->getMessage()}", 'Check config.data.storage.')];
+        }
+
+        if (!is_string($path) || $path === '') {
+            return [];
+        }
+
+        $resolved = $this->resolve($path, true) ?? $path;
+        $target = file_exists($resolved) ? $resolved : dirname($resolved);
+        while (!file_exists($target) && $target !== dirname($target)) {
+            $target = dirname($target);
+        }
+
+        if (!is_writable($target)) {
+            return [$this->error("Storage {$path} is not writable.", 'Let the web server write to that folder, or change config.data.storage.')];
+        }
+
+        return [];
+    }
+
+    private function isGrantedToAnyGroup(string $prefix): bool
+    {
+        foreach ((array) $this->grav['config']->get('groups', []) as $group) {
+            $access = is_array($group) ? ($group['access'] ?? null) : null;
+            if (is_array($access) && $this->grants($access, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether an access map grants the permission prefix itself, one of its actions, or a parent of it.
+     *
+     * @param array<string, mixed> $access
+     */
+    private function grants(array $access, string $prefix): bool
+    {
+        foreach ($this->flatten($access) as $key => $value) {
+            if (!Utils::isPositive($value)) {
+                continue;
+            }
+            if ($key === $prefix || str_starts_with($key, $prefix . '.') || str_starts_with($prefix, $key . '.')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $access
+     * @return array<string, mixed>
+     */
+    private function flatten(array $access, string $parent = ''): array
+    {
+        $flat = [];
+        foreach ($access as $key => $value) {
+            $name = $parent === '' ? (string) $key : $parent . '.' . $key;
+            if (is_array($value)) {
+                $flat += $this->flatten($value, $name);
+            } else {
+                $flat[$name] = $value;
+            }
+        }
+
+        return $flat;
+    }
+
+    private function resolve(string $path, bool $create = false): ?string
+    {
+        /** @var UniformResourceLocator $locator */
+        $locator = $this->grav['locator'];
+        if ($locator->isStream($path)) {
+            $found = $locator->findResource($path, true, $create);
+
+            return is_string($found) && $found !== '' ? $found : null;
+        }
+
+        return $path;
+    }
+
+    /**
+     * @return array{level: string, message: string, hint: string}
+     */
+    private function error(string $message, string $hint): array
+    {
+        return ['level' => 'error', 'message' => $message, 'hint' => $hint];
+    }
+
+    /**
+     * @return array{level: string, message: string, hint: string}
+     */
+    private function warning(string $message, string $hint): array
+    {
+        return ['level' => 'warning', 'message' => $message, 'hint' => $hint];
+    }
+}
