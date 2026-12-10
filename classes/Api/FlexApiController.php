@@ -16,6 +16,7 @@ use Grav\Plugin\Api\Controllers\TranslatesAdminLabels;
 use Grav\Plugin\Api\Exceptions\NotFoundException;
 use Grav\Plugin\Api\Exceptions\ValidationException;
 use Grav\Plugin\Api\Response\ApiResponse;
+use Grav\Plugin\FlexObjects\Doctor;
 use Grav\Plugin\FlexObjects\Flex;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -61,6 +62,12 @@ class FlexApiController extends AbstractApiController
      * blueprint stay available.
      */
     private const DEDICATED_ONLY_TYPES = ['pages'];
+
+    /** Most keys a batch request may name. */
+    private const BATCH_LIMIT = 500;
+
+    /** A storage key used only to ask the storage where an object's files would go. */
+    private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
 
     /**
      * Recursively translate language-key-looking label values within an admin
@@ -150,22 +157,34 @@ class FlexApiController extends AbstractApiController
         $flex = $this->getFlex();
         $user = $this->getUser($request);
         $result = [];
+        $isSuper = $this->isSuperWithinScope($request);
+        $include = array_map('trim', explode(',', (string) ($request->getQueryParams()['include'] ?? '')));
 
         // Resolve the signed-in user's admin language once so the directory
         // labels below come back localized instead of as raw PLUGIN_* keys
         // (matching how the blueprint endpoints translate their labels).
         $this->primeAdminLanguages($request);
 
+        $enabledTypes = [];
         foreach ($flex->getDirectories() as $directory) {
             if (!$directory->isEnabled()) {
                 continue;
             }
+            $enabledTypes[$directory->getFlexType()] = true;
 
             if (in_array($directory->getFlexType(), self::ADMIN_NEXT_DEDICATED_TYPES, true)) {
                 continue;
             }
 
-            $config = $directory->getConfig('admin');
+            try {
+                $config = $directory->getConfig('admin');
+            } catch (\Throwable $e) {
+                // A blueprint that fails to load: only super admins see it, with the doctor's findings.
+                if ($isSuper) {
+                    $result[] = $this->brokenDirectoryItem($directory, true);
+                }
+                continue;
+            }
             if (empty($config) || !empty($config['disabled'])) {
                 continue;
             }
@@ -175,10 +194,174 @@ class FlexApiController extends AbstractApiController
                 continue;
             }
 
-            $result[] = $this->serializeDirectoryMetadata($directory, $user, $request);
+            $item = $this->serializeDirectoryMetadata($directory, $user, $request);
+            $item += $this->directoryOverview($directory);
+            $item['enabled'] = true;
+            $item['blueprint'] = $directory->getBlueprintFile();
+            $item['can'] = $this->directoryCapabilities($directory, $user, $request);
+            $item['export']['enabled'] = $item['can']['export'];
+            $item['export']['formats'] = $item['can']['export'] ? ExportWriter::FORMATS : [];
+            if ($isSuper) {
+                $item['doctor'] = Doctor::counts($this->doctorItems($directory));
+            }
+
+            $result[] = $item;
+        }
+
+        // Blueprints dropped into blueprints://flex-objects that are not enabled yet, for whoever may enable them
+        // (the same permission the plugin-config save route asks for).
+        if (in_array('available', $include, true) && $this->mayWritePluginConfig($request)) {
+            foreach ($this->availableBlueprints($enabledTypes) as $available) {
+                $result[] = $available;
+            }
         }
 
         return ApiResponse::create($result);
+    }
+
+    /**
+     * Stand-in for a directory whose blueprint fails to load, so a super admin can see what is wrong instead of
+     * the directory silently missing. Every capability is off.
+     *
+     * @return array<string, mixed>
+     */
+    private function brokenDirectoryItem(FlexDirectory $directory, bool $counts): array
+    {
+        $doctor = $this->doctorItems($directory);
+        $type = $directory->getFlexType();
+
+        return [
+            'type'          => $type,
+            'title'         => $type,
+            'description'   => '',
+            'icon'          => 'fa-triangle-exclamation',
+            'list'          => ['fields' => (object) []],
+            'edit'          => (object) [],
+            'search'        => (object) [],
+            'field_types'   => (object) [],
+            'field_options' => (object) [],
+            'export'        => ['enabled' => false, 'formats' => []],
+            'count'         => null,
+            'updated'       => null,
+            'enabled'       => true,
+            'blueprint'     => $directory->getBlueprintFile(),
+            'can'           => array_fill_keys(['list', 'read', 'create', 'update', 'delete', 'export'], false),
+            'doctor'        => $counts ? Doctor::counts($doctor) : $doctor,
+        ];
+    }
+
+    /**
+     * Object count and last change of a directory, read from its index (no object is loaded).
+     *
+     * @return array{count: int|null, updated: int|null}
+     */
+    private function directoryOverview(FlexDirectory $directory): array
+    {
+        $count = null;
+        $updated = null;
+        try {
+            $count = $directory->getCollection()->count();
+            $timestamps = array_filter($directory->getIndex()->getTimestamps(), 'is_numeric');
+            $updated = $timestamps ? (int) max($timestamps) : null;
+        } catch (\Throwable $e) {
+            // Non-critical: a broken storage is reported by the doctor.
+        }
+
+        return ['count' => $count, 'updated' => $updated];
+    }
+
+    /**
+     * What the current user may do with a directory through the generic Flex routes.
+     *
+     * @param mixed $user
+     * @return array{list: bool, read: bool, create: bool, update: bool, delete: bool, export: bool}
+     */
+    private function directoryCapabilities(FlexDirectory $directory, $user, ServerRequestInterface $request): array
+    {
+        $type = $directory->getFlexType();
+        $routed = !in_array($type, self::DEDICATED_ONLY_TYPES, true);
+        $writable = $routed && !in_array($type, self::DEDICATED_WRITE_ONLY_TYPES, true);
+
+        $can = [];
+        foreach (['list', 'read', 'create', 'update', 'delete'] as $action) {
+            $allowed = in_array($action, ['list', 'read'], true) ? $routed : $writable;
+            $can[$action] = $allowed && $this->hasFlexPermission($request, $directory, $action);
+        }
+        $can['export'] = $can['read'] && $this->isExportEnabled($directory);
+
+        return $can;
+    }
+
+    private function isExportEnabled(FlexDirectory $directory): bool
+    {
+        return !empty(($directory->getConfig('admin.export') ?? [])['enabled']);
+    }
+
+    /**
+     * Doctor findings for a directory; the doctor never throws.
+     *
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    private function doctorItems(FlexDirectory $directory): array
+    {
+        try {
+            return (new Doctor($this->grav))->checkDirectory($directory);
+        } catch (\Throwable $e) {
+            return [['level' => 'error', 'message' => $e->getMessage(), 'hint' => '']];
+        }
+    }
+
+    /**
+     * Whether the caller may save the flex-objects plugin config, which is how Admin2 enables a directory.
+     */
+    private function mayWritePluginConfig(ServerRequestInterface $request): bool
+    {
+        try {
+            $this->requirePermission($request, 'api.config.write');
+
+            return true;
+        } catch (\Grav\Plugin\Api\Exceptions\ApiException $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Blueprints in blueprints://flex-objects that are not enabled, as `{type, title, description, icon, blueprint,
+     * enabled: false}`. The dedicated types (pages, accounts, groups) have their own Admin2 screens and are left out.
+     *
+     * @param array<string, bool> $enabledTypes
+     * @return list<array<string, mixed>>
+     */
+    private function availableBlueprints(array $enabledTypes): array
+    {
+        $items = [];
+        foreach ($this->getFlex()->getBlueprints() as $directory) {
+            $type = $directory->getFlexType();
+            if (isset($enabledTypes[$type]) || in_array($type, self::ADMIN_NEXT_DEDICATED_TYPES, true)) {
+                continue;
+            }
+
+            try {
+                $title = $this->translateLabel($directory->getTitle());
+                $description = $this->translateLabel($directory->getDescription());
+                $icon = $directory->getConfig('admin.menu.list.icon') ?? 'fa-list';
+            } catch (\Throwable $e) {
+                $title = $type;
+                $description = '';
+                $icon = 'fa-list';
+            }
+
+            $items[] = [
+                'type'        => $type,
+                'title'       => $title,
+                'description' => $description,
+                'icon'        => is_string($icon) ? $icon : 'fa-list',
+                'blueprint'   => $directory->getBlueprintFile(),
+                'enabled'     => false,
+            ];
+        }
+
+        return $items;
     }
 
     /**
@@ -196,13 +379,75 @@ class FlexApiController extends AbstractApiController
         $directory = $this->resolveDirectory($this->getRouteParam($request, 'type'));
         $user = $this->getUser($request);
 
+        try {
+            $directory->getConfig();
+        } catch (\Throwable $e) {
+            if (!$this->isSuperWithinScope($request)) {
+                throw new NotFoundException("Flex directory '{$directory->getFlexType()}' could not be loaded.");
+            }
+
+            $broken = $this->brokenDirectoryItem($directory, false);
+            $broken['fields'] = [];
+            $broken['media'] = ['per_object' => false];
+
+            return ApiResponse::create($broken);
+        }
+
         if (!$this->isDirectoryAuthorized($directory, 'list', $user, $request)) {
             throw new \Grav\Plugin\Api\Exceptions\ForbiddenException('Missing required permission to list this Flex directory.');
         }
 
         $this->primeAdminLanguages($request);
 
-        return ApiResponse::create($this->serializeDirectoryMetadata($directory, $user, $request));
+        $data = $this->serializeDirectoryMetadata($directory, $user, $request);
+        $data['fields'] = $this->describeFields($directory);
+        $data['can'] = $this->directoryCapabilities($directory, $user, $request);
+        $data['export']['enabled'] = $data['can']['export'];
+        $data['export']['formats'] = $data['can']['export'] ? ExportWriter::FORMATS : [];
+        $data['media'] = ['per_object' => $this->supportsObjectMedia($directory)];
+        $data['doctor'] = $this->isSuperWithinScope($request) ? $this->doctorItems($directory) : [];
+
+        return ApiResponse::create($data);
+    }
+
+    /**
+     * Every data field of the directory, flattened in form order, for the Admin2 filter bar and column chooser.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function describeFields(FlexDirectory $directory): array
+    {
+        try {
+            $blueprint = $directory->getBlueprint();
+            $schema = $blueprint->schema();
+            $fields = DirectoryFields::flatten($blueprint->fields());
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return DirectoryFields::describe(
+            $fields,
+            static function (string $name) use ($schema): ?array {
+                $item = $schema->get($name);
+
+                return is_array($item) ? $item : null;
+            },
+            (array) ($directory->getConfig('admin.list.fields') ?? []),
+            fn (string $label): string => $this->translateLabel($label),
+            fn ($options): ?array => $this->normalizeOptionLabels($options),
+        );
+    }
+
+    /**
+     * Whether objects of the directory get their own media folder (folder or file storage, not a single file).
+     */
+    private function supportsObjectMedia(FlexDirectory $directory): bool
+    {
+        try {
+            return $directory->getMediaFolder(self::PROBE_KEY) !== null;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
@@ -252,37 +497,10 @@ class FlexApiController extends AbstractApiController
         // consumers get the same initial page size and ordering Admin2 shows.
         $listOptions = $directory->getConfig('admin.list.options') ?? [];
 
-        $query = $request->getQueryParams();
         $defaultPerPage = isset($listOptions['per_page']) ? (int) $listOptions['per_page'] : null;
         $pagination = $this->getPagination($request, $defaultPerPage);
 
-        $search = $query['search'] ?? null;
-        $sortField = $query['sort'] ?? null;
-        $sortOrder = strtolower($query['order'] ?? '');
-        if ($sortField === null && !empty($listOptions['order']['by'])) {
-            $sortField = (string) $listOptions['order']['by'];
-            $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
-        }
-        if (!in_array($sortOrder, ['asc', 'desc'], true)) {
-            $sortOrder = 'asc';
-        }
-
-        $collection = $directory->getCollection();
-        $filters = $this->parseFilters($query['filters'] ?? []);
-
-        if ($filters) {
-            $collection = $this->applyFilters($collection, $filters);
-        }
-
-        // Apply search
-        if ($search && $search !== '') {
-            $collection = $collection->search($search);
-        }
-
-        // Apply sort
-        if ($sortField) {
-            $collection = $collection->sort([$sortField => $sortOrder]);
-        }
+        $collection = $this->viewCollection($directory, $request->getQueryParams());
 
         $total = $collection->count();
 
@@ -306,6 +524,105 @@ class FlexApiController extends AbstractApiController
             perPage: $pagination['per_page'],
             baseUrl: $this->getApiBaseUrl() . '/flex-objects/' . $type,
         );
+    }
+
+    /**
+     * The collection a list view shows: `keys`, `filters[...]`, `search`, `sort` and `order` applied the same way
+     * for the list and the export, with the directory's default ordering when the request names none.
+     *
+     * @param array<string, mixed> $query
+     */
+    private function viewCollection(FlexDirectory $directory, array $query): FlexCollectionInterface
+    {
+        $listOptions = $directory->getConfig('admin.list.options') ?? [];
+
+        $search = $query['search'] ?? null;
+        $sortField = $query['sort'] ?? null;
+        $sortOrder = strtolower((string) ($query['order'] ?? ''));
+        if (($sortField === null || $sortField === '') && !empty($listOptions['order']['by'])) {
+            $sortField = (string) $listOptions['order']['by'];
+            $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
+        }
+        if (!in_array($sortOrder, ['asc', 'desc'], true)) {
+            $sortOrder = 'asc';
+        }
+
+        $keys = $this->parseKeys($query['keys'] ?? null);
+        $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
+
+        $filters = $this->knownFilters($directory, ListFilters::parse($query['filters'] ?? []));
+        if ($filters) {
+            $collection = $this->applyFilters($collection, $filters);
+        }
+
+        // Apply search
+        if (is_string($search) && $search !== '') {
+            $collection = $collection->search($search);
+        }
+
+        // Apply sort
+        if (is_string($sortField) && $sortField !== '') {
+            $collection = $collection->sort([$sortField => $sortOrder]);
+        }
+
+        return $collection;
+    }
+
+    /**
+     * `keys=a,b,c` (or `keys[]=a`) as a list of object keys, or null when the request names none.
+     *
+     * @param mixed $keys
+     * @return list<string>|null
+     */
+    private function parseKeys($keys): ?array
+    {
+        if (is_string($keys)) {
+            $keys = explode(',', $keys);
+        }
+        if (!is_array($keys)) {
+            return null;
+        }
+
+        $list = [];
+        foreach ($keys as $key) {
+            if (is_scalar($key) && ($key = trim((string) $key)) !== '') {
+                $list[] = $key;
+            }
+        }
+
+        return $list !== [] ? array_values(array_unique($list)) : null;
+    }
+
+    /**
+     * Drop filters on names that are not a field of the directory: an unknown field is ignored, not an error, and
+     * must not empty the list.
+     *
+     * @param array<string, array<string, mixed>> $filters
+     * @return array<string, array<string, mixed>>
+     */
+    private function knownFilters(FlexDirectory $directory, array $filters): array
+    {
+        if ($filters === []) {
+            return [];
+        }
+
+        $listFields = (array) ($directory->getConfig('admin.list.fields') ?? []);
+        try {
+            $schema = $directory->getBlueprint()->schema();
+        } catch (\Throwable $e) {
+            $schema = null;
+        }
+
+        foreach (array_keys($filters) as $field) {
+            $known = in_array($field, ['key', 'id'], true)
+                || array_key_exists($field, $listFields)
+                || ($schema !== null && $schema->get($field) !== null);
+            if (!$known) {
+                unset($filters[$field]);
+            }
+        }
+
+        return $filters;
     }
 
     /**
@@ -339,6 +656,16 @@ class FlexApiController extends AbstractApiController
 
         $body = $this->getRequestBody($request);
 
+        // Files uploaded on the create screen wait in a draft until the object exists. Checked before the object
+        // is created, so a bad or foreign draft id creates nothing.
+        $draft = $body['_draft'] ?? null;
+        unset($body['_draft']);
+        if ($draft !== null && $draft !== '' && $this->supportsObjectMedia($directory)) {
+            $draft = $this->assertDraftUsable($directory, is_string($draft) ? $draft : '', $request);
+        } else {
+            $draft = null;
+        }
+
         try {
             $object = $this->createObjectFromRequest($directory, $body);
             $object->save();
@@ -346,6 +673,10 @@ class FlexApiController extends AbstractApiController
             throw new \Grav\Plugin\Api\Exceptions\ValidationException(
                 'Failed to create object: ' . $e->getMessage(),
             );
+        }
+
+        if ($draft !== null) {
+            $this->adoptDraftMedia($directory, $draft, $object);
         }
 
         $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
@@ -389,6 +720,44 @@ class FlexApiController extends AbstractApiController
         unset($data['__META'], $data['__meta'], $data['storage_key'], $data['storage_timestamp']);
 
         return $data;
+    }
+
+    /**
+     * Keep only the values that belong to a field of the directory's blueprint; a nested value is kept only where
+     * the blueprint has a field for it.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function onlyBlueprintFields(FlexDirectory $directory, array $data): array
+    {
+        try {
+            $schema = $directory->getBlueprint()->schema();
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        $filter = static function (array $values, string $prefix) use (&$filter, $schema): array {
+            $kept = [];
+            foreach ($values as $key => $value) {
+                $name = $prefix . $key;
+                $item = $schema->get($name);
+                if (!is_array($item) || (is_string($key) && str_starts_with($key, '_'))) {
+                    continue;
+                }
+                if (($item['type'] ?? null) === '_parent' && is_array($value)) {
+                    $value = $filter($value, $name . '.');
+                    if ($value === []) {
+                        continue;
+                    }
+                }
+                $kept[$key] = $value;
+            }
+
+            return $kept;
+        };
+
+        return $filter($data, '');
     }
 
     /**
@@ -468,7 +837,10 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * GET /flex-objects/{type}/export — Export all objects as YAML.
+     * GET /flex-objects/{type}/export — Export objects as YAML (default), JSON or CSV.
+     *
+     * Exports the same view the list shows: `keys`, `filters[...]`, `search`, `sort` and `order` apply as they do
+     * on GET /flex-objects/{type}, without pagination.
      */
     public function export(ServerRequestInterface $request): ResponseInterface
     {
@@ -484,29 +856,127 @@ class FlexApiController extends AbstractApiController
         // Honour the directory's export switch. A directory that never opted in
         // (user accounts, groups, pages) has no export feature to offer, and must
         // not be dumped wholesale through this endpoint.
-        $exportConfig = $directory->getConfig('admin.export') ?? [];
-        if (empty($exportConfig['enabled'])) {
+        if (!$this->isExportEnabled($directory)) {
             throw new NotFoundException("Export is not enabled for '{$type}'.");
         }
 
-        $collection = $directory->getCollection();
-        $data = [];
-
-        foreach ($collection as $object) {
-            $data[$object->getKey()] = $object->jsonSerialize();
+        $query = $request->getQueryParams();
+        $format = strtolower(trim((string) ($query['format'] ?? 'yaml')));
+        if ($format === 'yml') {
+            $format = 'yaml';
+        }
+        if (!in_array($format, ExportWriter::FORMATS, true)) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', "Unknown export format '{$format}'. Use csv, json or yaml.");
         }
 
-        $yaml = \Grav\Common\Yaml::dump($data, 10, 2);
-        $filename = $type . '-' . date('Y-m-d') . '.yaml';
+        $rows = [];
+        foreach ($this->viewCollection($directory, $query) as $object) {
+            $data = $object->jsonSerialize();
+            $rows[$object->getKey()] = is_array($data) ? $data : [];
+        }
+
+        $columns = [];
+        if ($format === 'csv') {
+            try {
+                $columns = array_map('strval', array_keys(DirectoryFields::flatten($directory->getBlueprint()->fields())));
+            } catch (\Throwable $e) {
+                $columns = [];
+            }
+        }
+
+        $filename = $type . '-' . date('Y-m-d') . '.' . $format;
 
         return new \Grav\Framework\Psr7\Response(
             200,
             [
-                'Content-Type' => 'application/x-yaml',
+                'Content-Type' => ExportWriter::contentType($format),
                 'Content-Disposition' => 'attachment; filename="' . $filename . '"',
                 'Cache-Control' => 'no-store, max-age=0',
+                'X-Content-Type-Options' => 'nosniff',
             ],
-            $yaml,
+            ExportWriter::write($format, $rows, $columns),
+        );
+    }
+
+    /**
+     * POST /flex-objects/{type}/batch — Delete or update several objects at once.
+     *
+     * Body: `{ action: 'delete'|'update', keys: string[], data?: object }`. The permission for the action is checked
+     * once; every key is then handled on its own, so one failure does not stop the rest. Answers 200 with
+     * `{ results: [{key, ok, error?}], ok, failed }` even when some keys failed.
+     */
+    public function batch(ServerRequestInterface $request): ResponseInterface
+    {
+        $type = $this->getRouteParam($request, 'type');
+        $directory = $this->resolveDirectory($type);
+
+        $body = $this->getRequestBody($request);
+        $action = $body['action'] ?? null;
+        if (!in_array($action, ['delete', 'update'], true)) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', "Batch action must be 'delete' or 'update'.");
+        }
+
+        $this->assertGenericWriteAllowed($directory);
+        $this->requireFlexPermission($request, $directory, $action);
+
+        $keys = $body['keys'] ?? null;
+        if (!is_array($keys) || $keys === []) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', 'Batch requests need a non-empty list of keys.');
+        }
+        $keys = array_values(array_unique(array_map(
+            static fn($key): string => is_scalar($key) ? (string) $key : '',
+            $keys,
+        )));
+        if (count($keys) > self::BATCH_LIMIT) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', sprintf('A batch request may name at most %d keys.', self::BATCH_LIMIT));
+        }
+
+        $data = [];
+        if ($action === 'update') {
+            $data = $body['data'] ?? null;
+            if (!is_array($data) || $data === []) {
+                throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', 'A batch update needs a `data` object.');
+            }
+            $data = $this->onlyBlueprintFields($directory, $this->withoutStorageFields($data));
+            if ($data === []) {
+                throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', 'A batch update may only set fields of the blueprint.');
+            }
+        }
+
+        $results = [];
+        $ok = 0;
+        $invalidates = ['flex-objects:' . $type . ':list'];
+        foreach ($keys as $key) {
+            $object = $key !== '' ? $directory->getObject($key) : null;
+            if (!$object) {
+                $results[] = ['key' => $key, 'ok' => false, 'error' => "Object '{$key}' not found in '{$type}'."];
+                continue;
+            }
+
+            try {
+                if ($action === 'delete') {
+                    $object->delete();
+                    $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
+                    $invalidates[] = 'flex-objects:' . $type . ':delete:' . $key;
+                } else {
+                    $object->update($data, $this->collectRemovedMediaFiles($object, $data));
+                    $object->save();
+                    $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
+                    $invalidates[] = 'flex-objects:' . $type . ':update:' . $key;
+                }
+                $results[] = ['key' => $key, 'ok' => true];
+                $ok++;
+            } catch (\Throwable $e) {
+                // Validation messages come with HTML for the classic admin; the results are plain text.
+                $error = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($e->getMessage()), ENT_QUOTES)) ?? '');
+                $results[] = ['key' => $key, 'ok' => false, 'error' => $error];
+            }
+        }
+
+        return ApiResponse::create(
+            ['results' => $results, 'ok' => $ok, 'failed' => count($results) - $ok],
+            200,
+            $this->invalidationHeaders($invalidates),
         );
     }
 
@@ -641,6 +1111,186 @@ class FlexApiController extends AbstractApiController
                 'flex-objects:' . $type . ':media:' . $key,
             ]),
         );
+    }
+
+    /**
+     * GET /flex-objects/{type}/drafts/{draft}/media — Media uploaded to a create-screen draft.
+     */
+    public function draftMediaList(ServerRequestInterface $request): ResponseInterface
+    {
+        [$directory, $draft] = $this->resolveDraft($request);
+        $folder = $this->draftMedia()->folder($directory->getFlexType(), $draft);
+
+        $items = is_dir($folder) ? (new Media($folder))->all() : [];
+
+        return ApiResponse::create($this->getSerializer()->serializeCollection($items));
+    }
+
+    /**
+     * POST /flex-objects/{type}/drafts/{draft}/media — Upload file(s) before the object exists.
+     *
+     * The same upload checks as object media apply. The draft belongs to the user who uploaded to it first, and
+     * drafts older than a day are removed whenever a draft upload happens.
+     */
+    public function draftMediaUpload(ServerRequestInterface $request): ResponseInterface
+    {
+        [$directory, $draft] = $this->resolveDraft($request);
+        $type = $directory->getFlexType();
+        $drafts = $this->draftMedia();
+
+        $drafts->prune();
+
+        $uploadedFiles = $this->flattenUploadedFiles($request->getUploadedFiles());
+        if ($uploadedFiles === []) {
+            throw new ValidationException('No files were uploaded.');
+        }
+
+        $settings = $this->parseUploadFieldSettings($request);
+
+        // The object's data file will share the media folder, so its name can't be used for an upload.
+        $reserved = $this->reservedMediaName($directory);
+        foreach ($uploadedFiles as $file) {
+            $name = basename((string) $file->getClientFilename());
+            if ($reserved !== null && strcasecmp($name, $reserved) === 0) {
+                throw new ValidationException("'{$name}' is reserved for the object's own data.");
+            }
+        }
+
+        try {
+            $folder = $drafts->open($type, $draft, (string) $this->getUser($request)->get('username'));
+        } catch (\RuntimeException $e) {
+            throw new ValidationException($e->getMessage());
+        }
+
+        foreach ($uploadedFiles as $file) {
+            $this->processUploadedFile($file, $folder, $settings);
+        }
+
+        return ApiResponse::created(
+            data: $this->getSerializer()->serializeCollection((new Media($folder))->all()),
+            location: $this->getApiBaseUrl() . '/flex-objects/' . $type . '/drafts/' . $draft . '/media',
+        );
+    }
+
+    /**
+     * DELETE /flex-objects/{type}/drafts/{draft}/media/{filename} — Remove a file from a draft.
+     */
+    public function draftMediaDelete(ServerRequestInterface $request): ResponseInterface
+    {
+        [$directory, $draft] = $this->resolveDraft($request);
+        $filename = $this->getSafeFilename($request);
+        $folder = $this->draftMedia()->folder($directory->getFlexType(), $draft);
+
+        $path = $folder . '/' . $filename;
+        if (!is_file($path) || is_link($path)) {
+            throw new NotFoundException("Media file '{$filename}' not found in this draft.");
+        }
+
+        unlink($path);
+        if (is_file($path . '.meta.yaml')) {
+            unlink($path . '.meta.yaml');
+        }
+
+        return ApiResponse::noContent();
+    }
+
+    /**
+     * Resolve the directory and draft id of a draft media route: `create` permission, a directory whose objects
+     * have their own media folder, a UUID v4 draft id, and a draft that is new or the caller's own.
+     *
+     * @return array{0: FlexDirectory, 1: string}
+     */
+    private function resolveDraft(ServerRequestInterface $request): array
+    {
+        $directory = $this->resolveDirectory($this->getRouteParam($request, 'type'));
+        $this->assertGenericWriteAllowed($directory);
+        $this->requireFlexPermission($request, $directory, 'create');
+
+        if (!$this->supportsObjectMedia($directory)) {
+            throw new ValidationException(
+                'This directory does not support per-object media. Object media requires folder-based storage.',
+            );
+        }
+
+        $draft = $this->assertDraftUsable($directory, (string) $this->getRouteParam($request, 'draft'), $request);
+
+        return [$directory, $draft];
+    }
+
+    /**
+     * @return string The draft id, lower case.
+     */
+    private function assertDraftUsable(FlexDirectory $directory, string $draft, ServerRequestInterface $request): string
+    {
+        if (!DraftMedia::isValidId($draft)) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', 'The draft id must be a UUID v4.');
+        }
+        $draft = strtolower($draft);
+
+        $username = (string) $this->getUser($request)->get('username');
+        if ($username === '' || !$this->draftMedia()->isUsableBy($directory->getFlexType(), $draft, $username)) {
+            throw new \Grav\Plugin\Api\Exceptions\ForbiddenException('This draft belongs to another user.');
+        }
+
+        return $draft;
+    }
+
+    /**
+     * Move a draft's files into the new object's media folder and drop the draft. A failure here leaves the
+     * object saved; the draft is then cleaned up by the daily prune.
+     */
+    private function adoptDraftMedia(FlexDirectory $directory, string $draft, FlexObjectInterface $object): void
+    {
+        try {
+            $moved = $this->draftMedia()->moveTo(
+                $directory->getFlexType(),
+                $draft,
+                $this->resolveMediaFolder($object),
+                fn (string $name): bool => $this->isObjectDataFile($object, $name),
+            );
+        } catch (\Throwable $e) {
+            if (isset($this->grav['log'])) {
+                $this->grav['log']->warning(sprintf('Flex: could not move draft media of %s: %s', $directory->getFlexType(), $e->getMessage()));
+            }
+
+            return;
+        }
+
+        if ($moved !== []) {
+            $this->fireAdminEvent('onAdminAfterAddMedia', ['object' => $object]);
+        }
+    }
+
+    /**
+     * Name of the data file a new object will keep in its media folder (folder storage), or null when the data
+     * lives elsewhere.
+     */
+    private function reservedMediaName(FlexDirectory $directory): ?string
+    {
+        try {
+            $storage = $directory->getStorage();
+            $media = $storage->getMediaPath(self::PROBE_KEY);
+            if ($media === null || !method_exists($storage, 'getPathFromKey')) {
+                return null;
+            }
+            $path = (string) $storage->getPathFromKey(self::PROBE_KEY);
+
+            return dirname($path) === $media ? basename($path) : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private function draftMedia(): DraftMedia
+    {
+        /** @var \RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator $locator */
+        $locator = $this->grav['locator'];
+        $root = $locator->findResource('tmp://', true, true);
+        if (!is_string($root) || $root === '') {
+            throw new ValidationException('The tmp folder is not available for draft media.');
+        }
+
+        return new DraftMedia(rtrim($root, '/') . '/flex-objects/drafts');
     }
 
     /**
@@ -989,31 +1639,67 @@ class FlexApiController extends AbstractApiController
             throw new \Grav\Plugin\Api\Exceptions\ForbiddenException('API access is not enabled for this user.');
         }
 
-        // Check directory-level permission from blueprint config.
-        // Blueprints may define both admin.* and api.* permissions — check all
-        // registered prefixes (OR: any matching permission grants access).
+        if ($this->hasDirectoryPermission($directory, $action, $user)) {
+            return;
+        }
+
+        $permissions = $directory->getConfig('admin.permissions');
+        if (!$permissions) {
+            throw new \Grav\Plugin\Api\Exceptions\ForbiddenException(
+                "Missing required permission for '{$directory->getFlexType()}'.",
+            );
+        }
+
+        // None matched — report the first prefix for a clear error
+        $prefix = array_key_first($permissions);
+        throw new \Grav\Plugin\Api\Exceptions\ForbiddenException("Missing required permission: {$prefix}.{$action}");
+    }
+
+    /**
+     * Non-throwing form of requireFlexPermission() without the dedicated-route guard: the scope cap, super admin,
+     * `api.access` and the directory permission, in that order.
+     */
+    private function hasFlexPermission(ServerRequestInterface $request, FlexDirectory $directory, string $action): bool
+    {
+        if (!$this->flexScopeAllows($request, $directory, $action)) {
+            return false;
+        }
+
+        $user = $this->getUser($request);
+        if ($this->isSuperAdmin($user)) {
+            return true;
+        }
+
+        return $this->hasPermission($user, 'api.access') && $this->hasDirectoryPermission($directory, $action, $user);
+    }
+
+    /**
+     * The directory-level permission from the blueprint.
+     *
+     * Blueprints may define both admin.* and api.* permissions — any registered
+     * prefix grants the action (OR logic). A directory whose `flex.<type>` group
+     * was generated from a blueprint without `config.admin` also accepts the old
+     * generic `admin.flex-object.<action>` grant it was reached with before.
+     */
+    private function hasDirectoryPermission(FlexDirectory $directory, string $action, UserInterface $user): bool
+    {
         $permissions = $directory->getConfig('admin.permissions');
         if (!$permissions) {
             // No blueprint-defined permissions: defer to core's authorization
             // rules (admin.flex-object.<action>) rather than allowing access.
             // Mirrors the gate used by directories() when listing directories.
-            if (!$directory->isAuthorized($action, 'admin', $user)) {
-                throw new \Grav\Plugin\Api\Exceptions\ForbiddenException(
-                    "Missing required permission for '{$directory->getFlexType()}'.",
-                );
-            }
-            return;
+            return (bool) $directory->isAuthorized($action, 'admin', $user);
         }
 
         foreach ($permissions as $prefix => $config) {
-            $permission = $prefix . '.' . $action;
-            if ($this->hasPermission($user, $permission)) {
-                return;
+            if ($this->hasPermission($user, $prefix . '.' . $action)) {
+                return true;
             }
         }
-        // None matched — report the first prefix for a clear error
-        $prefix = array_key_first($permissions);
-        throw new \Grav\Plugin\Api\Exceptions\ForbiddenException("Missing required permission: {$prefix}.{$action}");
+
+        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', $action) : null;
+
+        return $legacy !== null && $this->hasPermission($user, $legacy);
     }
 
     /**
@@ -1357,60 +2043,13 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * @param mixed $filters
-     * @return array<string, mixed>
+     * @param array<string, array<string, mixed>> $filters Parsed by {@see ListFilters::parse()}.
      */
-    private function parseFilters($filters): array
-    {
-        if (is_string($filters) && $filters !== '') {
-            $decoded = json_decode($filters, true);
-            if (is_array($decoded)) {
-                $filters = $decoded;
-            }
-        }
-
-        if (!is_array($filters)) {
-            return [];
-        }
-
-        $normalized = [];
-        foreach ($filters as $field => $value) {
-            if (!is_string($field) || $field === '' || $value === null || $value === '') {
-                continue;
-            }
-
-            if (is_array($value)) {
-                $values = array_values(array_filter($value, static fn($item) => is_scalar($item) && $item !== ''));
-                if ($values === []) {
-                    continue;
-                }
-                $normalized[$field] = $values;
-                continue;
-            }
-
-            if (is_scalar($value)) {
-                $normalized[$field] = $value;
-            }
-        }
-
-        return $normalized;
-    }
-
     private function applyFilters(FlexCollectionInterface $collection, array $filters): FlexCollectionInterface
     {
         return $collection->filter(function (FlexObjectInterface $object) use ($filters): bool {
-            foreach ($filters as $field => $expected) {
-                $actual = $this->getObjectValue($object, $field);
-
-                if (is_array($expected)) {
-                    $expectedValues = array_map('strval', $expected);
-                    if (!in_array((string) $actual, $expectedValues, true)) {
-                        return false;
-                    }
-                    continue;
-                }
-
-                if ((string) $actual !== (string) $expected) {
+            foreach ($filters as $field => $conditions) {
+                if (!ListFilters::matches($this->getObjectValue($object, (string) $field), $conditions)) {
                     return false;
                 }
             }

@@ -633,9 +633,15 @@ class FlexObjectsPlugin extends Plugin
 
         $actions = [];
         foreach ($directories as $directory) {
-            $data = $directory->getConfig('admin.permissions', []);
+            // One broken blueprint must not take every permission (and so every request) down with it;
+            // `bin/plugin flex-objects doctor` reports it.
+            try {
+                $data = $directory->getConfig('admin.permissions', []);
+            } catch (\Throwable $e) {
+                $this->grav['log']->error($e->getMessage());
+                continue;
+            }
             $actions[] = PermissionsReader::fromArray($data, $permissions->getTypes());
-
         }
         $actions[] = PermissionsReader::fromYaml("plugin://{$this->name}/permissions.yaml");
 
@@ -725,6 +731,11 @@ class FlexObjectsPlugin extends Plugin
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);
         $routes->get('/flex-objects/{type}/export', [$controller, 'export']);
+        $routes->post('/flex-objects/{type}/batch', [$controller, 'batch']);
+        // Create-screen uploads, held in a draft until the object exists.
+        $routes->get('/flex-objects/{type}/drafts/{draft}/media', [$controller, 'draftMediaList']);
+        $routes->post('/flex-objects/{type}/drafts/{draft}/media', [$controller, 'draftMediaUpload']);
+        $routes->delete('/flex-objects/{type}/drafts/{draft}/media/{filename}', [$controller, 'draftMediaDelete']);
         $routes->get('/flex-objects/{type}', [$controller, 'index']);
         $routes->post('/flex-objects/{type}', [$controller, 'create']);
         $routes->get('/flex-objects/{type}/{key}', [$controller, 'show']);
@@ -991,7 +1002,12 @@ class FlexObjectsPlugin extends Plugin
             if (empty($type) || in_array($type, $builtIn, true) || !$directory->isEnabled()) {
                 continue;
             }
-            if (!empty($directory->getConfig('admin.disabled'))) {
+            try {
+                if (!empty($directory->getConfig('admin.disabled'))) {
+                    continue;
+                }
+            } catch (\Throwable $e) {
+                // Broken blueprint: left out of the sidebar, reported by the doctor.
                 continue;
             }
 

@@ -23,7 +23,9 @@ use function array_keys;
  * legacy 1.7 `admin.<name>` prefix maps 1:1, so migrated accounts keep
  * their existing grants. Holding `<prefix>.<action>` under any listed prefix
  * authorizes the action. Directories without that map fall back to the flex
- * authorize rule.
+ * authorize rule. A directory whose blueprint has no `config.admin` gets a
+ * generated `flex.<type>` group, and the old `admin.flex-object.<action>`
+ * grant still authorizes it.
  *
  * Super-admin short-circuiting is intentionally left to callers, since each
  * context resolves super-admin scope differently.
@@ -44,7 +46,11 @@ final class DirectoryPermission
                 }
             }
 
-            return false;
+            // A `flex.<type>` group generated from a blueprint without `config.admin`: the generic
+            // `admin.flex-object.<action>` grant that reached the directory before keeps working.
+            $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', $action) : null;
+
+            return $legacy !== null && (bool) $resolver->resolve($user, $legacy);
         }
 
         $rule = $directory->getAuthorizeRule('admin', $action);
