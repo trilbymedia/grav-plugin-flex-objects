@@ -19,7 +19,7 @@ compatibility:
 dependencies:
   - { name: grav, version: ">=2.2.43" }
   - { name: form, version: ">=6.0.0" }
-  - { name: api, version: ">=1.0.28" }
+  - { name: api, version: ">=1.1.37" }
 
 form:
   validation: loose
