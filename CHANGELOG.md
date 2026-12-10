@@ -49,6 +49,7 @@
     * The doctor warns about a directory whose type is a name the API and Admin2 use in their own routes (`blueprints`, `builder`, `config`, `drafts`, `new`, `trash`)
     * The doctor warns when the default order or a detail panel's sort names a relation that holds several keys, which has no order of its own
 2. [](#improved)
+    * Restoring from the trash re-links the references of each directory in one write with one index rebuild, and rebuilds each index once after the objects are back: a genre 391 of 2,000 books pointed at restores in 0.25 s instead of 8.6 s
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
     * Blueprint fields of a `data-options@` select now get their options and filter control in the directory metadata

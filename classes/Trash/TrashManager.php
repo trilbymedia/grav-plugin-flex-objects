@@ -584,21 +584,31 @@ final class TrashManager
         $failed = [];
         /** @var array<string, true> $done Entries whose object and media are back. */
         $done = [];
-        foreach ($entries as $item) {
-            try {
-                $problem = $this->writeBack($directories[$item['type']], $item);
-            } catch (Throwable $e) {
-                $this->settle($batch, $done, $nullified, $lost);
+        // Each directory rebuilds its index once after the objects are back, not after every one.
+        foreach ($directories as $directory) {
+            $directory->deferIndexReload(true);
+        }
+        try {
+            foreach ($entries as $item) {
+                try {
+                    $problem = $this->writeBack($directories[$item['type']], $item);
+                } catch (Throwable $e) {
+                    $this->settle($batch, $done, $nullified, $lost);
 
-                throw new TrashException(500, TrashException::RESTORE_FAILED, sprintf('Restoring stopped at %s/%s: %s. Restored before it: %d item(s); the rest is still in the trash, and restoring again finishes the job.', $item['type'], $item['key'], $e->getMessage(), count($restored)), ['restored' => $restored, 'failed' => $failed], $e);
+                    throw new TrashException(500, TrashException::RESTORE_FAILED, sprintf('Restoring stopped at %s/%s: %s. Restored before it: %d item(s); the rest is still in the trash, and restoring again finishes the job.', $item['type'], $item['key'], $e->getMessage(), count($restored)), ['restored' => $restored, 'failed' => $failed], $e);
+                }
+                $restored[] = ['type' => (string)$item['type'], 'key' => (string)$item['key']];
+                if ($problem === null) {
+                    $done[$item['id']] = true;
+                } else {
+                    // The object is back, its media is not: the entry keeps the media copy for the next try.
+                    $failed[] = ['type' => (string)$item['type'], 'key' => (string)$item['key'], 'part' => 'media', 'message' => $problem];
+                    $this->markWrittenBack($item, false);
+                }
             }
-            $restored[] = ['type' => (string)$item['type'], 'key' => (string)$item['key']];
-            if ($problem === null) {
-                $done[$item['id']] = true;
-            } else {
-                // The object is back, its media is not: the entry keeps the media copy for the next try.
-                $failed[] = ['type' => (string)$item['type'], 'key' => (string)$item['key'], 'part' => 'media', 'message' => $problem];
-                $this->markWrittenBack($item, false);
+        } finally {
+            foreach ($directories as $directory) {
+                $directory->deferIndexReload(false);
             }
         }
 
@@ -611,8 +621,8 @@ final class TrashManager
         $skipped = [];
         $open = [];
         $unsaved = false;
-        foreach ($nullified as $item) {
-            $result = $this->relink($item, $back, $may);
+        foreach ($this->relinkAll($nullified, $back, $may) as $i => $result) {
+            $item = $nullified[$i];
             if ($result === null) {
                 $open[] = $item;
                 continue;
@@ -748,16 +758,95 @@ final class TrashManager
     }
 
     /**
+     * Re-link the cleared references of a batch ({@see relink()}), with the objects of each directory loaded together
+     * and saved together ({@see FlexDirectory::saveObjects()}): one storage write and one index rebuild per directory
+     * instead of one per reference. Each object still fires its save events. When a directory's write fails, its
+     * objects are saved one by one, and the re-links of each object that still can't be saved are reported as failed,
+     * with the object left as stored.
+     *
+     * @param list<array<string, mixed>> $nullified
+     * @param array<string, array<string, true>> $back
+     * @param Closure(string, string, ?string=): bool $may
+     * @return array<int, array{relinked: bool, skipped: ?string, open: list<string>, message?: string}|null> By index in `$nullified`.
+     */
+    private function relinkAll(array $nullified, array $back, Closure $may): array
+    {
+        // The objects to re-link, one load per directory.
+        $wanted = [];
+        foreach ($nullified as $item) {
+            $wanted[(string)$item['type']][(string)$item['key']] = true;
+        }
+        $objects = [];
+        foreach ($wanted as $type => $keys) {
+            $directory = ($this->directories)($type);
+            if ($directory === null) {
+                continue;
+            }
+            try {
+                foreach ($directory->getIndex(array_map('strval', array_keys($keys)), 'key')->getCollection() as $key => $object) {
+                    if ($object instanceof FlexObjectInterface) {
+                        $objects[$type][(string)$key] = $object;
+                    }
+                }
+            } catch (Throwable) {
+                // Each re-link then finds its object missing.
+            }
+        }
+
+        $results = [];
+        /** @var array<string, array<string, FlexObjectInterface>> $changed */
+        $changed = [];
+        /** @var array<string, array<string, list<array{0: int, 1: string, 2: mixed}>>> $undo Per type and key: index, field, value before. */
+        $undo = [];
+        foreach ($nullified as $i => $item) {
+            $type = (string)$item['type'];
+            $key = (string)$item['key'];
+            $results[$i] = $this->relink($item, $back, $may, $objects[$type][$key] ?? null, $previous);
+            if ($results[$i] !== null && $results[$i]['relinked']) {
+                $changed[$type][$key] = $objects[$type][$key];
+                $undo[$type][$key][] = [$i, (string)$previous[0], $previous[1]];
+            }
+        }
+
+        foreach ($changed as $type => $list) {
+            $directory = ($this->directories)($type);
+            try {
+                $directory?->saveObjects(array_values($list));
+                continue;
+            } catch (Throwable) {
+                // One object refused (a listener, a file that can't be written): save them one by one below, so only
+                // the re-links of the objects that fail are kept for the next restore.
+            }
+            foreach ($list as $key => $object) {
+                try {
+                    $object->save();
+                } catch (Throwable $e) {
+                    // The object may be the directory's cached one: leave it as stored, not as the failed save had it.
+                    foreach (array_reverse($undo[$type][$key]) as [$i, $field, $stored]) {
+                        $object->setNestedProperty($field, $stored);
+                        $results[$i] = ['relinked' => false, 'skipped' => 'failed', 'open' => $results[$i]['open'], 'message' => $e->getMessage()];
+                    }
+                }
+            }
+        }
+
+        return $results;
+    }
+
+    /**
      * Re-link one cleared reference: the keys of objects restored now go back where the field is still empty (single)
      * or missing them (multiple). Null when none of its keys came back (they may come back with a later restore).
+     * Changes the object only; {@see relinkAll()} saves it.
      *
      * @param array<string, mixed> $item
      * @param array<string, array<string, true>> $back
      * @param Closure(string, string, ?string=): bool $may
+     * @param array{0: string, 1: mixed}|null $previous Set to the field and its value before the change, when changed.
      * @return array{relinked: bool, skipped: ?string, open: list<string>, message?: string}|null
      */
-    private function relink(array $item, array $back, Closure $may): ?array
+    private function relink(array $item, array $back, Closure $may, ?FlexObjectInterface $object, ?array &$previous = null): ?array
     {
+        $previous = null;
         $directory = ($this->directories)((string)$item['type']);
         $relation = $directory?->getRelation((string)$item['relation']);
         $removed = array_values(array_map('strval', (array)($item['removed'] ?? [])));
@@ -775,7 +864,6 @@ final class TrashManager
         if (!$may('update', (string)$item['type'], $relation->field)) {
             return ['relinked' => false, 'skipped' => 'forbidden', 'open' => $open];
         }
-        $object = $directory->getObject((string)$item['key']);
         if ($object === null) {
             return ['relinked' => false, 'skipped' => 'missing', 'open' => []];
         }
@@ -795,15 +883,7 @@ final class TrashManager
             }
             $object->setNestedProperty($relation->field, $keys[0]);
         }
-
-        try {
-            $object->save();
-        } catch (Throwable $e) {
-            // The object may be the directory's cached one: leave it as stored, not as the failed save had it.
-            $object->setNestedProperty($relation->field, $stored);
-
-            return ['relinked' => false, 'skipped' => 'failed', 'open' => $open, 'message' => $e->getMessage()];
-        }
+        $previous = [$relation->field, $stored];
 
         return ['relinked' => true, 'skipped' => null, 'open' => $open];
     }

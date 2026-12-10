@@ -114,6 +114,36 @@ class TrashRestoreTest extends TrashTestCase
     }
 
     #[Test]
+    public function the_relinks_of_a_directory_are_saved_together_and_each_object_fires_its_save_events(): void
+    {
+        $this->seed();
+        $this->delete('genres', 'fantasy');
+        $entry = $this->entryOf('genres', 'fantasy');
+
+        $events = \Grav\Common\Grav::instance()['events'];
+        $seen = [];
+        $listener = static function (\RocketTheme\Toolbox\Event\Event $e, string $name) use (&$seen): void {
+            $seen[] = $name . ' ' . $e['object']->getFlexType() . '/' . $e['object']->getKey();
+        };
+        $events->addListener('onFlexObjectBeforeSave', $listener);
+        $events->addListener('onFlexObjectAfterSave', $listener);
+        try {
+            $result = $this->trash->restore('genres', $entry['id']);
+        } finally {
+            $events->removeListener('onFlexObjectBeforeSave', $listener);
+            $events->removeListener('onFlexObjectAfterSave', $listener);
+        }
+
+        self::assertCount(2, $result['relinked']);
+        // The genre comes back with its own save; both books get their events around one write.
+        $books = array_values(array_filter($seen, static fn (string $s): bool => str_contains($s, ' books/')));
+        self::assertSame(['onFlexObjectBeforeSave', 'onFlexObjectBeforeSave', 'onFlexObjectAfterSave', 'onFlexObjectAfterSave'], array_map(static fn (string $s): string => explode(' ', $s)[0], $books));
+        self::assertEqualsCanonicalizing(['books/hobbit', 'books/lotr'], array_map(static fn (string $s): string => explode(' ', $s)[1], array_slice($books, 0, 2)));
+        self::assertSame(['children', 'fantasy'], $this->get('books', 'hobbit')?->getNestedProperty('genres'));
+        self::assertSame(['fantasy'], $this->get('books', 'lotr')?->getNestedProperty('genres'));
+    }
+
+    #[Test]
     public function a_changed_single_relation_and_a_missing_referrer_are_skipped(): void
     {
         $this->seed();
