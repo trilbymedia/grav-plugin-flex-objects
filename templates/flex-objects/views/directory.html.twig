@@ -17,7 +17,8 @@
            Twig::processString path) instead of template_from_string, which would
            produce an unsandboxed sub-template and turn an editor-supplied title
            into arbitrary server-side Twig. GHSA-623v-m3c4-3pw8. #}
-        {%- set title = evaluate_twig(title)|trim -%}
+        {#- The sandbox can't read Flex objects, so the title gets plain values. #}
+        {%- set title = evaluate_twig(title, {directory: {type: type, title: directory.title, description: directory.description}, collection: {count: collection.count}})|trim -%}
     {%- endif -%}
     {% if title %}
         {% do page.title(title) %}

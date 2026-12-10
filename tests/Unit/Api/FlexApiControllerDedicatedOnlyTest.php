@@ -76,7 +76,7 @@ class FlexApiControllerDedicatedOnlyTest extends TestCase
     {
         $source = (string) file_get_contents((new \ReflectionClass(FlexApiController::class))->getFileName());
 
-        foreach (['index', 'show', 'create', 'update', 'delete', 'export', 'mediaList', 'mediaUpload', 'mediaDelete'] as $method) {
+        foreach (['index', 'show', 'create', 'update', 'delete', 'export', 'batch', 'count', 'mediaList', 'mediaUpload', 'mediaDelete'] as $method) {
             $this->assertMatchesRegularExpression(
                 '/public function ' . $method . '\(ServerRequestInterface \$request\): ResponseInterface\s*\{(?:(?!public function).)*?\$this->requireFlexPermission\(/s',
                 $source,

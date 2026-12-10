@@ -14,17 +14,25 @@ use Grav\Events\FlexRegisterEvent;
 use Grav\Events\PermissionsRegisterEvent;
 use Grav\Events\PluginsLoadedEvent;
 use Grav\Framework\Acl\PermissionsReader;
+use Grav\Framework\Flex\FlexDeletePlan;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Framework\Flex\FlexForm;
 use Grav\Framework\Flex\Interfaces\FlexAuthorizeInterface;
 use Grav\Framework\Flex\Interfaces\FlexInterface;
+use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Form\Interfaces\FormInterface;
 use Grav\Framework\Route\Route;
 use Grav\Plugin\Api\PermissionResolver;
 use Grav\Plugin\FlexObjects\Api\DirectoryPermission;
 use Grav\Plugin\FlexObjects\Controllers\ObjectController;
+use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\FlexFormAuthorizer;
 use Grav\Plugin\FlexObjects\FlexFormFactory;
+use Grav\Plugin\FlexObjects\Migration\MigrationState;
+use Grav\Plugin\FlexObjects\Migration\StorageMigratingException;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
+use Grav\Plugin\FlexObjects\Trash\TrashManager;
 use Grav\Plugin\Form\Forms;
 use Grav\Plugin\FlexObjects\Flex;
 use Psr\Http\Message\ServerRequestInterface;
@@ -38,7 +46,10 @@ use function is_array;
 class FlexObjectsPlugin extends Plugin
 {
     /** @var string */
-    protected const MIN_GRAV_VERSION = '1.7.0';
+    protected const MIN_GRAV_VERSION = '2.2.43';
+
+    /** @var string The first Admin2 with the relation picker; blueprints.yaml asks for it with `if_installed`. */
+    protected const MIN_ADMIN2_VERSION = '2.2.32';
 
     /** @var int[] */
     public $features = [
@@ -98,6 +109,25 @@ class FlexObjectsPlugin extends Plugin
             ],
             'onApiRegisterRoutes' => [
                 ['onApiRegisterRoutes', 0]
+            ],
+            // Saves and deletes are refused while `migrate-storage` moves the directory.
+            'onFlexObjectBeforeSave' => [
+                ['onFlexObjectBeforeWrite', 1000]
+            ],
+            'onFlexObjectBeforeDelete' => [
+                ['onFlexObjectBeforeWrite', 1000],
+                // Last, so the trash copy is only written once nothing else refuses the delete.
+                ['onTrashBeforeDelete', -1000]
+            ],
+            // Trash: a delete and everything it cascades to go to the trash as one batch.
+            'onFlexDeletePlan' => [
+                ['onTrashDeletePlan', 0]
+            ],
+            'onFlexObjectAfterDelete' => [
+                ['onTrashAfterDelete', 1000]
+            ],
+            'onSchedulerInitialized' => [
+                ['onSchedulerInitialized', 0]
             ],
             'onApiSidebarItems' => [
                 ['onApiSidebarItems', 0]
@@ -164,6 +194,19 @@ class FlexObjectsPlugin extends Plugin
 
             return $flexObjects;
         };
+
+        // The database for database storage directories. A lazy service: the connection only
+        // opens when a database directory is first used, so other sites never touch it.
+        $this->grav['flex_db'] = static fn (Grav $grav): FlexDb => FlexDb::fromGrav($grav);
+
+        // The trash of directories with `trash` on (null when the site has no user data stream).
+        $this->grav['flex_trash'] = static fn (Grav $grav): ?TrashManager => TrashManager::fromGrav($grav);
+
+        // `storage: database` in a blueprint or `data.storage: database` in site config. Registered before any
+        // directory is read, here rather than in onPluginsInitialized, which CLI commands never fire.
+        if (method_exists(FlexDirectoryConfig::class, 'registerStorageType')) {
+            FlexDirectoryConfig::registerStorageType('database', DatabaseStorage::class);
+        }
 
         // `onPluginsInitialized` is never fired in CLI, so subscribe here instead. CLI
         // commands that initialize themes need the same late re-registration as web
@@ -429,6 +472,76 @@ class FlexObjectsPlugin extends Plugin
     }
 
     /**
+     * [onFlexObjectBeforeSave, onFlexObjectBeforeDelete] Refuse the write while `bin/plugin flex-objects migrate-storage` is moving the directory.
+     *
+     * @param Event $event
+     * @return void
+     * @throws StorageMigratingException
+     */
+    public function onFlexObjectBeforeWrite(Event $event): void
+    {
+        $directory = $event['directory'] ?? null;
+        if ($directory instanceof FlexDirectory) {
+            MigrationState::assertWritable($directory->getFlexType(), $this->grav);
+        }
+    }
+
+    /**
+     * [onFlexDeletePlan] Trash: open the batch of a delete.
+     *
+     * @param Event $event
+     */
+    public function onTrashDeletePlan(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['plan'] instanceof FlexDeletePlan && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onDeletePlan($event['plan'], $event['object']);
+        }
+    }
+
+    /**
+     * [onFlexObjectBeforeDelete:-1000] Trash: write the object's trash copy. Throws when it can't, so the object stays.
+     *
+     * @param Event $event
+     */
+    public function onTrashBeforeDelete(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onBeforeDelete($event['object']);
+        }
+    }
+
+    /**
+     * [onFlexObjectAfterDelete] Trash: the object is gone, its copy becomes a trash entry.
+     *
+     * @param Event $event
+     */
+    public function onTrashAfterDelete(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onAfterDelete($event['object']);
+        }
+    }
+
+    /**
+     * [onSchedulerInitialized] Trash retention: the daily `flex-objects-trash` job purges expired batches.
+     *
+     * @param Event $event
+     */
+    public function onSchedulerInitialized(Event $event): void
+    {
+        $scheduler = $event['scheduler'] ?? null;
+        if (!is_object($scheduler) || !method_exists($scheduler, 'addFunction')) {
+            return;
+        }
+        $job = $scheduler->addFunction('Grav\\Plugin\\FlexObjects\\Trash\\TrashManager::scheduledSweep', [], 'flex-objects-trash');
+        $job->at('20 3 * * *');
+        $job->backlink('flex-objects');
+    }
+
+    /**
      * [onFlexObjectMedia] Stamp a proxy `url` override on each of an object's
      * media items so `medium.url` routes the original through the proxy
      * (prototype — see docs/specs/media-proxy.md). Core's ImageMedium honours the
@@ -633,9 +746,15 @@ class FlexObjectsPlugin extends Plugin
 
         $actions = [];
         foreach ($directories as $directory) {
-            $data = $directory->getConfig('admin.permissions', []);
+            // One broken blueprint must not take every permission (and so every request) down with it;
+            // `bin/plugin flex-objects doctor` reports it.
+            try {
+                $data = $directory->getConfig('admin.permissions', []);
+            } catch (\Throwable $e) {
+                $this->grav['log']->error($e->getMessage());
+                continue;
+            }
             $actions[] = PermissionsReader::fromArray($data, $permissions->getTypes());
-
         }
         $actions[] = PermissionsReader::fromYaml("plugin://{$this->name}/permissions.yaml");
 
@@ -694,8 +813,12 @@ class FlexObjectsPlugin extends Plugin
          * @var FlexDirectory $directory
          */
         foreach ($directories as $type => $directory) {
-            if (!$directory->getConfig('site.hidden')) {
-                $list[$type] = $directory->getTitle();
+            try {
+                if (!$directory->getConfig('site.hidden')) {
+                    $list[$type] = $directory->getTitle();
+                }
+            } catch (\Throwable $e) {
+                // A blueprint that fails to load is left out of the choices; the doctor reports it.
             }
         }
 
@@ -721,15 +844,34 @@ class FlexObjectsPlugin extends Plugin
         $routes->get('/flex-objects/blueprints', [$controller, 'blueprints']);
         // Directory listing
         $routes->get('/flex-objects', [$controller, 'directories']);
+        // Collection builder (super admins), before the parameterized routes below.
+        \Grav\Plugin\FlexObjects\Api\BuilderController::registerRoutes($routes);
 
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);
+        // Trash, before the {key} routes it would otherwise be taken for.
+        $routes->get('/flex-objects/{type}/trash', [$controller, 'trashList']);
+        $routes->delete('/flex-objects/{type}/trash', [$controller, 'trashEmpty']);
+        $routes->get('/flex-objects/{type}/trash/{id}', [$controller, 'trashShow']);
+        $routes->delete('/flex-objects/{type}/trash/{id}', [$controller, 'trashPurge']);
+        $routes->post('/flex-objects/{type}/trash/{id}/restore', [$controller, 'trashRestore']);
         $routes->get('/flex-objects/{type}/export', [$controller, 'export']);
+        $routes->get('/flex-objects/{type}/count', [$controller, 'count']);
+        $routes->post('/flex-objects/{type}/batch', [$controller, 'batch']);
+        // Create-screen uploads, held in a draft until the object exists.
+        $routes->get('/flex-objects/{type}/drafts/{draft}/media', [$controller, 'draftMediaList']);
+        $routes->post('/flex-objects/{type}/drafts/{draft}/media', [$controller, 'draftMediaUpload']);
+        $routes->delete('/flex-objects/{type}/drafts/{draft}/media/{filename}', [$controller, 'draftMediaDelete']);
         $routes->get('/flex-objects/{type}', [$controller, 'index']);
         $routes->post('/flex-objects/{type}', [$controller, 'create']);
         $routes->get('/flex-objects/{type}/{key}', [$controller, 'show']);
         $routes->patch('/flex-objects/{type}/{key}', [$controller, 'update']);
         $routes->delete('/flex-objects/{type}/{key}', [$controller, 'delete']);
+
+        // Relations: the objects one relation of an object leads to, either direction.
+        $routes->get('/flex-objects/{type}/{key}/related/{name}', [$controller, 'related']);
+        // What deleting an object would change (blocked, cleared, also deleted), for the delete confirmation.
+        $routes->get('/flex-objects/{type}/{key}/references', [$controller, 'references']);
 
         // Object media — stored alongside the object file in folder-based
         // directories (e.g. user-data://flex-objects/contacts/{id}).
@@ -756,6 +898,13 @@ class FlexObjectsPlugin extends Plugin
      */
     public function onApiBlueprintResolved(Event $event): void
     {
+        if (($event['context'] ?? null) === 'account') {
+            if (static::admin2HasRelationPicker()) {
+                $event['fields'] = static::groupsAsRelation((array) $event['fields']);
+            }
+
+            return;
+        }
         if (($event['context'] ?? null) !== 'plugin-page') {
             return;
         }
@@ -773,6 +922,61 @@ class FlexObjectsPlugin extends Plugin
         $fields = $event['fields'];
         $fields = $this->appendTab($fields, $cacheTab);
         $event['fields'] = $fields;
+    }
+
+    /**
+     * Whether the installed Admin2 has the relation picker. blueprints.yaml asks for it only `if_installed`, and a
+     * plugin copied in by hand skips GPM, so an older Admin2 keeps the plain groups select.
+     */
+    protected static function admin2HasRelationPicker(): bool
+    {
+        $version = static::admin2Version();
+
+        return $version !== null && $version !== '' && version_compare($version, static::MIN_ADMIN2_VERSION, '>=');
+    }
+
+    /**
+     * The version of Admin2 when it is installed and enabled, otherwise null.
+     */
+    protected static function admin2Version(): ?string
+    {
+        try {
+            if (!Grav::instance()['config']->get('plugins.admin2.enabled')) {
+                return null;
+            }
+            $plugin = \Grav\Common\Plugins::getPlugin('admin2');
+
+            return $plugin ? (string) $plugin->getBlueprint()->get('version') : null;
+        } catch (\Throwable) {
+            // A broken Admin2 install keeps the plain select rather than failing the blueprint request.
+            return null;
+        }
+    }
+
+    /**
+     * The account form's `groups` select becomes the relation picker in Admin2. Core's account.yaml keeps the select
+     * so Admin2 releases without the picker still edit groups; this plugin requires an Admin2 that has it. The
+     * options and stored values are unchanged: the picker chooses from the same group names.
+     *
+     * @param array $fields Serialized blueprint fields
+     * @return array
+     */
+    public static function groupsAsRelation(array $fields): array
+    {
+        foreach ($fields as $i => $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            if (($field['name'] ?? null) === 'groups' && ($field['type'] ?? null) === 'select') {
+                $field['type'] = 'relation';
+                $field['to'] = 'user-groups';
+            } elseif (is_array($field['fields'] ?? null)) {
+                $field['fields'] = static::groupsAsRelation($field['fields']);
+            }
+            $fields[$i] = $field;
+        }
+
+        return $fields;
     }
 
     /**
@@ -800,7 +1004,11 @@ class FlexObjectsPlugin extends Plugin
                 continue;
             }
 
-            $blueprintFile = $directory->getBlueprint()->getFilename();
+            try {
+                $blueprintFile = $directory->getBlueprint()->getFilename();
+            } catch (\Throwable $e) {
+                continue;
+            }
             if (!$blueprintFile) {
                 continue;
             }
@@ -954,9 +1162,10 @@ class FlexObjectsPlugin extends Plugin
 
         // Skip built-in types that already have dedicated admin-next UI
         $builtIn = ['pages', 'user-accounts', 'user-groups'];
-        // Accept either super-admin scope: admin-next sessions use api.super,
-        // legacy admin-classic accounts use admin.super.
-        $isSuperAdmin = $user && ($user->get('access.api.super') || $user->get('access.admin.super'));
+        // Super admin the way the API decides it (AbstractApiController::isSuperAdmin()): `api.super` granted by
+        // name. The old `admin.super` does not count, so a directory explicitly denied to such an account stays out.
+        $resolver = $user ? new PermissionResolver($this->grav['permissions']) : null;
+        $isSuperAdmin = $resolver && $resolver->resolveExact($user, 'api.super') === true;
 
         // We iterate every enabled directory, not just those returned by
         // getAdminMenuItems(). Directories whose blueprint omits `admin.menu`
@@ -965,6 +1174,7 @@ class FlexObjectsPlugin extends Plugin
         // classic shows them via the Flex Objects index page instead). Pull
         // the menu config per-directory so we can synthesize a fallback when
         // it's absent.
+        // A blueprint that fails to load is skipped there, so one broken file never takes the sidebar down.
         $menuItems = $flex->getAdminMenuItems();
 
         // Track the sidebar ids we've already emitted so a directory can never
@@ -981,17 +1191,26 @@ class FlexObjectsPlugin extends Plugin
             }
         }
 
-        // Build the permission resolver once for the whole sweep; it caches the
-        // user's flattened access, so a fresh instance per directory would
-        // rebuild that map every iteration. Only needed for non-super-admins.
-        $resolver = $user && !$isSuperAdmin ? new PermissionResolver($this->grav['permissions']) : null;
+        // One resolver for the whole sweep; it caches the user's flattened access, so a fresh instance per
+        // directory would rebuild that map every iteration. Super admins skip the per-directory check.
+        $resolver = $isSuperAdmin ? null : $resolver;
+
+        /** @var list<list<string>> $listRules The `authorize` rules of every directory shown. */
+        $listRules = [];
+        /** @var int|null $topPriority The highest priority among the directory items. */
+        $topPriority = null;
 
         foreach ($flex->getDirectories() as $directory) {
             $type = $directory->getFlexType();
             if (empty($type) || in_array($type, $builtIn, true) || !$directory->isEnabled()) {
                 continue;
             }
-            if (!empty($directory->getConfig('admin.disabled'))) {
+            try {
+                if (!empty($directory->getConfig('admin.disabled'))) {
+                    continue;
+                }
+            } catch (\Throwable $e) {
+                // Broken blueprint: left out of the sidebar, reported by the doctor.
                 continue;
             }
 
@@ -1015,46 +1234,93 @@ class FlexObjectsPlugin extends Plugin
                 continue;
             }
 
-            // Get object count
+            // Object count from the index, like the overview and the badge endpoint: no object is loaded and the
+            // site's publish filter does not apply.
             $count = null;
             try {
-                $count = $directory->getCollection()->count();
+                $count = \Grav\Plugin\FlexObjects\Storage\DirectoryStats::count($directory);
             } catch (\Exception $e) {
                 // Non-critical
             }
 
-            // Derive the api permission key from the blueprint's permission config
-            $perms = $directory->getConfig('admin.permissions', []);
-            $authorizeKey = null;
-            foreach ($perms as $prefix => $cfg) {
-                if (str_starts_with($prefix, 'api.')) {
-                    $authorizeKey = $prefix . '.list';
-                    break;
-                }
+            // The permissions that open the directory: `<prefix>.list` of every declared group, and the old generic
+            // grant of a directory with a generated `flex.<type>` group. SidebarController tests them any-of and
+            // applies the API-key scope cap to each, so a scoped key cannot list directories it has no scope for.
+            try {
+                $authorize = $this->listAuthorizeRules($directory);
+
+                // Fall back to the directory's own title/icon when the blueprint
+                // doesn't define an admin.menu block (issue #209). This mirrors
+                // admin-classic, which lists every enabled directory regardless.
+                $rawLabel = $menuItem['title'] ?? $directory->getTitle();
+                $rawIcon = $menuItem['icon'] ?? $directory->getConfig('icon') ?? 'fa-database';
+            } catch (\Throwable $e) {
+                // Broken blueprint: left out of the sidebar, reported by the doctor.
+                continue;
             }
 
-            // Fall back to the directory's own title/icon when the blueprint
-            // doesn't define an admin.menu block (issue #209). This mirrors
-            // admin-classic, which lists every enabled directory regardless.
-            $rawLabel = $menuItem['title'] ?? $directory->getTitle();
-            $rawIcon = $menuItem['icon'] ?? $directory->getConfig('icon') ?? 'fa-database';
-
             $seen[$id] = true;
+            $listRules[] = $authorize;
+            $priority = (int) ($menuItem['priority'] ?? 0);
+            $topPriority = max($topPriority ?? $priority, $priority);
             $items[] = [
                 'id'        => $id,
                 'plugin'    => 'flex-objects',
                 // Keep translation keys intact. SidebarController resolves
                 // them against the signed-in user's Admin Next language.
                 'label'     => $rawLabel,
-                'icon'      => $this->normalizeFaIcon($rawIcon),
+                'icon'      => $this->normalizeFaIcon(is_string($rawIcon) ? $rawIcon : 'fa-database'),
                 'route'     => '/flex-objects/' . $type,
                 'priority'  => $menuItem['priority'] ?? 0,
                 'badge'     => $count,
-                'authorize' => $authorizeKey,
+                // Refreshed on its own when objects are created or deleted.
+                'badgeEndpoint' => '/flex-objects/' . $type . '/count',
+                'authorize' => $authorize,
             ];
         }
 
+        // One entry for the collections overview, just before the directories: whoever may list a directory, or may
+        // save the plugin config (which is how a directory gets enabled), can open it.
+        if (!isset($seen['flex-objects'])) {
+            $overview = [
+                'id'        => 'flex-objects',
+                'plugin'    => 'flex-objects',
+                'label'     => 'PLUGIN_FLEX_OBJECTS.COLLECTIONS',
+                'icon'      => 'fa-layer-group',
+                'route'     => '/flex-objects',
+                // The directories below it live under /flex-objects/<type>; only the overview itself lights it up.
+                'exact'     => true,
+                'priority'  => ($topPriority ?? 0) + 1,
+                'authorize' => array_values(array_unique(array_merge(['api.config.write'], ...$listRules))),
+            ];
+            array_unshift($items, $overview);
+        }
+
         $event['items'] = $items;
+    }
+
+    /**
+     * Permissions that open a directory's list: `<prefix>.list` for every group its blueprint declares, plus the
+     * old generic `admin.flex-object.list` when the directory uses a generated `flex.<type>` group. A directory
+     * without declared groups uses the rule core derives for it.
+     *
+     * @return list<string>
+     */
+    private function listAuthorizeRules(FlexDirectory $directory): array
+    {
+        $rules = [];
+        foreach (array_keys((array) ($directory->getConfig('admin.permissions') ?? [])) as $prefix) {
+            $rules[] = $prefix . '.list';
+        }
+        if ($rules === []) {
+            $rules[] = $directory->getAuthorizeRule('admin', 'list');
+        }
+        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', 'list') : null;
+        if ($legacy !== null) {
+            $rules[] = $legacy;
+        }
+
+        return array_values(array_unique($rules));
     }
 
     /**

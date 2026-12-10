@@ -1,4 +1,9 @@
 actions:
+  # Section for the `flex.<type>` groups generated from blueprints without `config.admin`.
+  flex:
+    type: access
+    label: Flex Directories
+
   admin.flex-objects:
     type: crudl
     label: Flex Objects

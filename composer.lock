@@ -4,22 +4,85 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8cd40668f2f51e9d1c7bceed7be5d27d",
-    "packages": [],
+    "content-hash": "4ed069a20aefc91d89acf12f19419019",
+    "packages": [
+        {
+            "name": "getgrav/grav-db-kit",
+            "version": "1.0.8",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/getgrav/grav-db-kit.git",
+                "reference": "2e351cbfafd1984c20f9600994ca35cfc3afc971"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/getgrav/grav-db-kit/zipball/2e351cbfafd1984c20f9600994ca35cfc3afc971",
+                "reference": "2e351cbfafd1984c20f9600994ca35cfc3afc971",
+                "shasum": ""
+            },
+            "require": {
+                "ext-pdo": "*",
+                "php": ">=8.3"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "suggest": {
+                "ext-pdo_mysql": "For the MySQL / MariaDB engine",
+                "ext-pdo_pgsql": "For the PostgreSQL engine",
+                "ext-pdo_sqlite": "For the SQLite engine (the default)"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TrilbyMedia\\GravDbKit\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Trilby Media, LLC",
+                    "email": "hello@trilby.media"
+                }
+            ],
+            "description": "Shared database, migration, job queue and event infrastructure for Trilby Media's Grav plugins (SQLite, MySQL, PostgreSQL)",
+            "homepage": "https://github.com/getgrav/grav-db-kit",
+            "keywords": [
+                "database",
+                "grav",
+                "job-queue",
+                "migrations",
+                "mysql",
+                "pdo",
+                "postgresql",
+                "sqlite"
+            ],
+            "support": {
+                "issues": "https://github.com/getgrav/grav-db-kit/issues",
+                "source": "https://github.com/getgrav/grav-db-kit"
+            },
+            "time": "2026-12-10T18:32:48+00:00",
+            "published-time": "2026-12-10T18:32:54+00:00"
+        }
+    ],
     "packages-dev": [],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": [],
+    "stability-flags": {},
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": "^7.3.6 || ^8.0",
+        "php": ">=8.3",
         "ext-json": "*",
-        "ext-mbstring": "*"
+        "ext-mbstring": "*",
+        "ext-pdo": "*"
     },
-    "platform-dev": [],
+    "platform-dev": {},
     "platform-overrides": {
-        "php": "7.3.6"
+        "php": "8.3.0"
     },
-    "plugin-api-version": "2.2.0"
+    "plugin-api-version": "2.11.0"
 }

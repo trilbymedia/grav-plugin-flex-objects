@@ -14,19 +14,61 @@
     }
   ],
   "require": {
-    "php": "^7.3.6 || ^8.0",
+    "php": ">=8.3",
     "ext-json": "*",
-    "ext-mbstring": "*"
+    "ext-mbstring": "*",
+    "ext-pdo": "*",
+    "getgrav/grav-db-kit": "^1.0.8"
   },
   "autoload": {
     "psr-4": {
       "Grav\\Plugin\\FlexObjects\\": "classes/"
     },
-    "classmap":  ["flex-objects.php"]
+    "classmap": [
+      "flex-objects.php"
+    ],
+    "files": [
+      "vendor-prefixed/autoload.php"
+    ]
+  },
+  "extra": {
+    "strauss": {
+      "target_directory": "vendor-prefixed",
+      "namespace_prefix": "Grav\\Plugin\\FlexObjects\\Vendor\\",
+      "classmap_prefix": "Grav_Plugin_FlexObjects_Vendor_",
+      "packages": [
+        "getgrav/grav-db-kit"
+      ],
+      "delete_vendor_packages": true,
+      "include_modified_date": false,
+      "exclude_from_copy": {
+        "file_patterns": [
+          "#^getgrav/grav-db-kit/(?!src/|composer\\.json$|LICENSE$)#"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "strauss:install": "test -f bin/strauss.phar || (mkdir -p bin && curl -fsSL -o bin/strauss.phar https://github.com/BrianHenryIE/strauss/releases/download/0.30.0/strauss.phar)",
+    "strauss:verify": "@php -r \"if (hash_file('sha256', 'bin/strauss.phar') !== '08c1a8e553594745c22294e158129005fd11ed09ed452d7d4f48566f38c66c96') { fwrite(STDERR, 'bin/strauss.phar is not Strauss 0.30.0' . PHP_EOL); exit(1); }\"",
+    "prefix": [
+      "@strauss:install",
+      "@strauss:verify",
+      "@php bin/strauss.phar",
+      "@composer dump-autoload"
+    ],
+    "post-install-cmd": [
+      "@prefix"
+    ],
+    "post-update-cmd": [
+      "@prefix"
+    ]
   },
   "config": {
+    "sort-packages": true,
+    "platform-check": false,
     "platform": {
-      "php": "7.3.6"
+      "php": "8.3.0"
     }
   }
 }

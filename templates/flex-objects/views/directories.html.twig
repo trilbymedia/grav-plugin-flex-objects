@@ -4,6 +4,8 @@
 {% set directory_url = page.route() %}
 {% set list = list ?? options.list %}
 {% set directories = list ? flex.directories(list|array) : flex.defaultDirectories() %}
+{# Leave out directories this visitor can't open (user accounts and groups are hidden from the site), so the list has no links that 404. #}
+{% set directories = directories|filter((directory, type) => flex.isDirectoryViewable(type)) %}
 {% set layout = options.layout ?: 'default' %}
 
 {% include [

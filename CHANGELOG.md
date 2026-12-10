@@ -1,3 +1,39 @@
+# v2.0.0
+## 12/10/2026
+
+1. [](#new)
+    * **Short-form blueprints**: a title and `form.fields` with a few field hints (`list`, `search`, `filter`) make a complete collection. Storage, list columns, search, menu, route and a `flex.<type>` permission group are filled in for you
+    * **Relations**: `type: relation` fields link objects across collections, followed in both directions in Twig, the API and Admin2, with `restrict`, `nullify` or `cascade` on delete and a check of everything a delete would change before anything is written
+    * **Database storage**: `storage: database` keeps a collection in SQLite, MySQL, MariaDB or PostgreSQL, and the database answers lists, filters, search and counts (on SQLite, a filtered page of 100,000 objects in about 80 ms)
+    * **Moving storage**: `bin/plugin flex-objects migrate-storage` moves a collection between files and the database with its media, checks every object, can be resumed, and switches over only after a clean check
+    * **Trash**: `trash: true` keeps deleted objects and their media for 30 days (or `days: N`). Restoring brings back everything the delete removed and the references it cleared; purge, retention and a scheduler job keep it tidy
+    * **Collection builder** for super admins in Admin2: create collections and edit their fields without YAML, with a review of the changes, checks before saving and the last 20 versions kept
+    * **Doctor**: `bin/plugin flex-objects doctor` (and Admin2, for super admins) checks blueprints, storage, relations, database settings and the trash, and says how to fix what it finds
+    * `bin/plugin flex-objects new <type>` writes a starter collection
+    * API: typed filters (ranges, contains, lists of values), chosen list columns, batch update and delete of up to 500 objects, exports as CSV, JSON or YAML, live counts, related lists, delete checks, the trash, the builder, and each collection's storage in its metadata
+    * New MCP tools for batches, relations, delete checks and the trash
+    * Files uploaded while creating an object wait in a private draft until it is saved
+    * A Collections entry in the Admin2 sidebar
+2. [](#improved)
+    * The account editor in Admin2 2.2.32 and later picks groups with the relation picker
+    * Deleting or restoring an object that many others point at writes each collection once (a genre that 391 books point at restores in 0.25 s instead of 8.6 s)
+    * A restored object on file storage gets its original file back, byte for byte
+    * Sorting by a field orders text naturally and gives every page the same order
+    * The contacts sample is a short-form blueprint, and the README is rewritten for Grav 2 and Admin2, with sections on relations, database storage and the trash
+    * Needs Grav 2.2.43, PHP 8.3 and API 1.1.37, and Admin2 2.2.32 where Admin2 is installed (it isn't installed for you). Grav 1.7 and the classic admin stay on the 1.4.x line
+    * Bundles grav-db-kit 1.0.8
+3. [](#bugfix)
+    * Lists, filters, sorting, search, exports and object responses never include password, 2FA or credential fields, or fields `security@` hides from the caller, and a save only writes the fields the caller may see
+    * An explicit `flex.<type>` deny wins over older grants, API key scopes apply to sidebar entries and `security@` fields, and an account holding only `admin.super` no longer sees a denied collection
+    * Filters on toggles, dates, empty values and lists match what they should, and detail rows under a parent row match their parent again
+    * A blueprint with broken YAML no longer breaks every API request; the doctor reports it instead
+    * Validation errors answer 422 in plain text, naming each field
+    * A `key` sent with a create or update is no longer saved as a stray field
+    * The sidebar badge counts unpublished objects too, like the overview
+    * Page titles like `{{ directory.title }}` or `Contact: {{ object.first_name }}` render on the site again instead of showing the raw Twig, and the list of collections leaves out the ones a visitor can't open instead of linking to a 404
+    * CSV exports guard more cells that could start a formula
+    * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
+
 # v1.4.23
 ## 12/10/2026
 
