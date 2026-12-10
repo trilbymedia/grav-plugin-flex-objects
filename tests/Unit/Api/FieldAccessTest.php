@@ -19,8 +19,9 @@ use PHPUnit\Framework\TestCase;
 class FieldAccessTest extends TestCase
 {
     /**
-     * The form of an initialised blueprint: `security@` took `internal`, `billing`, `connections.cost` and the
-     * `restricted` section (with everything inside it) away from the caller.
+     * The form of a blueprint as declared: the caller fails the `admin.secret` rule on `internal`, `billing`,
+     * `connections.cost` and the `restricted` section (and so on everything inside it). `skipped` is one that
+     * `flex-ignore@` leaves out of saving, which has nothing to do with reading it.
      *
      * @var array<string, array<string, mixed>>
      */
@@ -33,18 +34,19 @@ class FieldAccessTest extends TestCase
         'notes' => ['type' => 'textarea', 'filter' => false],
         'pin' => ['type' => 'password'],
         'otp' => ['type' => '2fa_secret'],
-        'internal' => ['type' => 'text', 'validate' => ['ignore' => true]],
+        'internal' => ['type' => 'text', 'security@' => 'admin.secret'],
+        'skipped' => ['type' => 'text', 'validate' => ['ignore' => true]],
         'header.reset' => ['type' => 'text'],
         'header.title' => ['type' => 'text'],
         'connections' => ['type' => 'list', 'fields' => [
             '.name' => ['type' => 'text'],
             '.api_key' => ['type' => 'password'],
-            '.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
+            '.cost' => ['type' => 'text', '@security' => ['admin.secret']],
             '.nested' => ['type' => 'list', 'fields' => ['.token' => ['type' => '2fa_secret'], '.x' => ['type' => 'text']]],
         ]],
-        'billing' => ['type' => 'key-value', 'validate' => ['ignore' => true]],
-        'restricted' => ['type' => 'section', 'validate' => ['ignore' => true], 'fields' => [
-            'cost_center' => ['type' => 'text', 'validate' => ['ignore' => true]],
+        'billing' => ['type' => 'key-value', 'security@' => 'admin.secret'],
+        'restricted' => ['type' => 'section', 'security@' => ['or' => ['admin.secret', 'admin.vault']], 'fields' => [
+            'cost_center' => ['type' => 'text'],
         ]],
         'meta' => ['type' => 'array'],
         'tabs' => ['type' => 'tabs', 'fields' => ['main' => ['type' => 'tab', 'fields' => ['region' => ['type' => 'text']]]]],
@@ -64,7 +66,26 @@ class FieldAccessTest extends TestCase
             static fn ($options): ?array => is_array($options) ? array_map('strval', $options) : null,
         );
 
-        return FieldAccess::fromFields(self::FORM, $described, $listColumns, $relationKeys);
+        return FieldAccess::fromFields(self::FORM, $described, $listColumns, $relationKeys, self::caller());
+    }
+
+    /**
+     * A caller who passes every rule but `admin.secret` and `admin.vault`.
+     *
+     * @return callable(mixed): bool
+     */
+    private static function caller(): callable
+    {
+        $passes = static function (array $actions, string $op = 'and') use (&$passes): bool {
+            $results = [];
+            foreach ($actions as $key => $action) {
+                $results[] = is_int($key) ? !in_array($action, ['admin.secret', 'admin.vault'], true) : $passes((array) $action, $key);
+            }
+
+            return $op === 'or' ? in_array(true, $results, true) : !in_array(false, $results, true);
+        };
+
+        return static fn ($rule): bool => $passes((array) $rule);
     }
 
     /**
@@ -78,6 +99,8 @@ class FieldAccessTest extends TestCase
         $table = [
             // Declared scalar leaves.
             'title' => 'allowed', 'year' => 'allowed', 'status' => 'allowed', 'header.title' => 'allowed', 'region' => 'allowed',
+            // `flex-ignore@` / `validate.ignore` is about saving: the field is read like any other.
+            'skipped' => 'allowed',
             // Secret and hidden fields, anything under them, and forbidden names in any case.
             'pin' => 'blocked', 'PIN' => 'blocked', 'pin.x' => 'blocked', 'otp' => 'blocked', 'internal' => 'blocked',
             'internal.sub' => 'blocked', 'header.reset' => 'blocked', 'Hashed_Password' => 'blocked', 'profile.twofa_secret' => 'blocked',
@@ -130,12 +153,14 @@ class FieldAccessTest extends TestCase
             self::assertFalse($access->canFilter($path, false), $path);
             self::assertFalse($access->canSort($path, false), $path);
             self::assertFalse($access->canSelect($path, false), $path);
-        } elseif (in_array($path, ['photo', 'notes'], true) || $expected === 'allowed') {
-            // A declared leaf that is a list column: usable without `read`.
+        } elseif (in_array($path, ['photo', 'notes', 'bogus', 'tabs', 'main', 'restricted'], true) || $expected === 'allowed') {
+            // A declared leaf that is a list column, or a list column the blueprint does not declare at all (read from
+            // the stored data, where an array never matches or sorts): usable without `read`.
             self::assertTrue($access->canFilter($path, false), $path);
             self::assertTrue($access->canSort($path, false), $path);
         } else {
-            // A list column that is a container, a list entry or undeclared can be shown, never filtered or sorted.
+            // A list column that is a container, a list entry or lies under a declared field can be shown, never
+            // filtered or sorted.
             self::assertFalse($access->canFilter($path, true), $path);
             self::assertFalse($access->canSort($path, true), $path);
         }
@@ -242,12 +267,13 @@ class FieldAccessTest extends TestCase
     {
         $access = $this->access(['title'], ['notes', 'photo', 'header.title', 'internal', 'pin', 'header', 'connections', 'meta', 'bogus', 'connections.0.api_key']);
 
-        // `notes` has `filter: false`, `photo` is a file field: neither is filterable for a list-only caller.
-        foreach (['notes', 'photo', 'header.title'] as $name) {
+        // `notes` has `filter: false`, `photo` is a file field: neither is filterable for a list-only caller. `bogus`
+        // is not declared at all, so it is matched against the stored value as it is.
+        foreach (['notes', 'photo', 'header.title', 'bogus'] as $name) {
             self::assertTrue($access->canFilterExact($name), $name);
         }
-        // Blocked, a container (whose value holds the secrets inside it), undeclared, or no relation names it.
-        foreach (['internal', 'pin', 'header', 'connections', 'meta', 'bogus', 'connections.0.api_key', 'year', 'title'] as $name) {
+        // Blocked, a container (whose value holds the secrets inside it), or no relation names it.
+        foreach (['internal', 'pin', 'header', 'connections', 'meta', 'connections.0.api_key', 'year', 'title'] as $name) {
             self::assertFalse($access->canFilterExact($name), $name);
         }
     }
@@ -259,14 +285,14 @@ class FieldAccessTest extends TestCase
             'username' => ['type' => 'text'],
             'email' => ['type' => 'email'],
             'pin' => ['type' => 'password'],
-            'security' => ['type' => 'section', 'validate' => ['ignore' => true], 'fields' => [
-                'groups' => ['type' => 'select', 'multiple' => true, 'validate' => ['ignore' => true]],
-                'access' => ['type' => 'permissions', 'validate' => ['ignore' => true]],
+            'security' => ['type' => 'section', 'security@' => 'admin.secret', 'fields' => [
+                'groups' => ['type' => 'select', 'multiple' => true],
+                'access' => ['type' => 'permissions'],
             ]],
         ];
         $columns = ['username', 'email', 'groups', 'access', 'pin'];
         $described = DirectoryFields::describe(DirectoryFields::flatten($form), static fn (string $name): ?array => null, array_fill_keys($columns, null), static fn (string $l): string => $l, static fn ($o): ?array => null);
-        $access = FieldAccess::fromFields($form, $described, $columns, ['email'])->onlyListColumns();
+        $access = FieldAccess::fromFields($form, $described, $columns, ['email'], self::caller())->onlyListColumns();
 
         self::assertTrue($access->canFilter('username', true));
         self::assertTrue($access->canSort('email', true));
@@ -283,7 +309,7 @@ class FieldAccessTest extends TestCase
     #[Test]
     public function without_an_initialised_blueprint_only_plain_list_columns_are_used_and_no_array_is_returned(): void
     {
-        $access = FieldAccess::failed(['title', 'header.title', 'connections', 'length(x)', 'hashed_password']);
+        $access = FieldAccess::failed(['title', 'header.title', 'connections', 'length(x)', 'hashed_password'], self::FORM);
 
         self::assertTrue($access->hasFailed());
         foreach (['title', 'header.title', 'key'] as $name) {
@@ -299,6 +325,211 @@ class FieldAccessTest extends TestCase
         self::assertSame('Hub', $access->columnValue('title', 'Hub'));
         self::assertNull($access->columnValue('connections', [['name' => 'a', 'api_key' => 'k']]));
         self::assertNull($access->columnValue('hashed_password', '$2y$'));
+    }
+
+    #[Test]
+    public function without_an_initialised_blueprint_secret_and_guarded_fields_stay_blocked(): void
+    {
+        // The declared fields still say which ones hold secrets, and a `security@` rule can not be checked, so it
+        // counts as failed for everybody. `skipped` (validate.ignore only) is not hidden.
+        $columns = ['title', 'pin', 'internal', 'cost_center', 'billing', 'skipped', 'otp'];
+        $access = FieldAccess::failed($columns, self::FORM);
+
+        foreach (['pin', 'internal', 'cost_center', 'billing', 'billing.card', 'otp', 'connections.0.cost', 'connections.0.api_key'] as $name) {
+            self::assertTrue($access->isBlocked($name), $name);
+            self::assertNull($access->columnValue($name, 'secret'), $name);
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
+            self::assertFalse($access->canSelect($name, true), $name);
+        }
+        self::assertSame('Hub', $access->columnValue('title', 'Hub'));
+        self::assertSame('x', $access->columnValue('skipped', 'x'));
+        self::assertTrue($access->canSort('skipped', false));
+    }
+
+    #[Test]
+    public function without_any_readable_field_only_the_key_is_returned(): void
+    {
+        $access = FieldAccess::failed(['title', 'key', 'pin']);
+
+        self::assertTrue($access->hasFailed());
+        foreach (['title', 'pin', 'year'] as $name) {
+            self::assertTrue($access->isBlocked($name), $name);
+            self::assertNull($access->columnValue($name, 'value'), $name);
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
+        }
+        self::assertFalse($access->isBlocked('key'));
+        self::assertSame('k1', $access->columnValue('key', 'k1'));
+        self::assertTrue($access->canFilter('key', false));
+        self::assertTrue($access->canSort('updated_timestamp', false));
+    }
+
+    #[Test]
+    public function a_stored_key_that_holds_a_dot_is_one_part_of_the_path(): void
+    {
+        $form = ['connections' => ['type' => 'list', 'use_keys' => true, 'fields' => [
+            '.name' => ['type' => 'text'],
+            '.api_key' => ['type' => 'password'],
+        ]]];
+        $access = FieldAccess::fromFields($form, [], ['connections'], [], self::caller());
+        $value = [
+            'api.example.com' => ['name' => 'API', 'api_key' => 'K1'],
+            'admin@example.com' => ['name' => 'Mail', 'api_key' => 'K2'],
+            'v1.2.3' => ['api_key' => 'K3'],
+        ];
+        $expected = ['api.example.com' => ['name' => 'API'], 'admin@example.com' => ['name' => 'Mail'], 'v1.2.3' => []];
+
+        self::assertSame(['connections' => $expected], $access->stripRow(['connections' => $value]));
+        self::assertSame($expected, $access->columnValue('connections', $value));
+    }
+
+    #[Test]
+    public function a_security_rule_on_a_field_reaches_everything_inside_it(): void
+    {
+        $form = [
+            'tabs' => ['type' => 'tabs', 'security@' => 'admin.secret', 'fields' => [
+                'billing' => ['type' => 'tab', 'fields' => ['iban' => ['type' => 'text'], 'header.vat' => ['type' => 'text']]],
+            ]],
+            'connections' => ['type' => 'list', 'fields' => [
+                '.auth' => ['type' => 'section', 'security@' => 'admin.secret', 'fields' => ['.user' => ['type' => 'text']]],
+                '.name' => ['type' => 'text'],
+            ]],
+            'title' => ['type' => 'text'],
+        ];
+        $access = FieldAccess::fromFields($form, [], ['title'], [], self::caller());
+
+        foreach (['iban', 'header.vat', 'connections.0.auth', 'connections.0.auth.user', 'connections.0.auth.undeclared'] as $name) {
+            self::assertTrue($access->isBlocked($name), $name);
+        }
+        self::assertFalse($access->isBlocked('connections.0.name'));
+        self::assertFalse($access->isBlocked('title'));
+        self::assertSame(['connections' => [['name' => 'a']]], $access->stripRow(['iban' => 'SE12', 'connections' => [['name' => 'a', 'auth' => ['user' => 'u', 'pass' => 'p']]]]));
+
+        // A caller who passes the rule reads it all.
+        $open = FieldAccess::fromFields($form, [], ['title'], [], static fn ($rule): bool => true);
+        self::assertFalse($open->isBlocked('connections.0.auth.user'));
+        self::assertFalse($open->isBlocked('iban'));
+        // Without a way to check the rule, nobody passes it.
+        self::assertTrue(FieldAccess::fromFields($form, [], ['title'])->isBlocked('iban'));
+    }
+
+    /**
+     * Blueprints whose secret sits in a container inside a list, in an element of a list, or in an `array: true`
+     * field. `core` is the name core's BlueprintSchema gives the secret (checked against it in the test), `stored`
+     * the data paths it is saved at, `admin2` the one Admin2 saves where that differs from core.
+     *
+     * @return array<string, array{array<string, mixed>, string, list<string>}>
+     */
+    public static function nestedSecrets(): array
+    {
+        return [
+            'dotted section in a list' => [
+                ['connections' => ['type' => 'list', 'fields' => ['.auth' => ['type' => 'section', 'fields' => ['.api_key' => ['type' => 'password']]]]]],
+                'connections.*.auth.api_key',
+                ['connections.0.auth.api_key', 'connections.3.auth.api_key'],
+            ],
+            'dotted fieldset in a list' => [
+                ['connections' => ['type' => 'list', 'fields' => ['.auth' => ['type' => 'fieldset', 'fields' => ['.api_key' => ['type' => 'password']]]]]],
+                'connections.*.auth.api_key',
+                ['connections.0.auth.api_key'],
+            ],
+            'element of an elements field in a list' => [
+                ['sections' => ['type' => 'list', 'fields' => ['.type' => ['type' => 'elements', 'fields' => [
+                    'webhook' => ['type' => 'element', 'fields' => ['.api_key' => ['type' => 'password']]],
+                ]]]]],
+                'sections.*.webhook.api_key',
+                ['sections.0.webhook.api_key'],
+            ],
+            'element of a top level elements field' => [
+                ['kind' => ['type' => 'elements', 'fields' => ['webhook' => ['type' => 'element', 'fields' => ['.api_key' => ['type' => 'password']]]]]],
+                'webhook.api_key',
+                ['webhook.api_key'],
+            ],
+            'array: true with fields' => [
+                ['creds' => ['type' => 'text', 'array' => true, 'fields' => ['.api_key' => ['type' => 'password']]]],
+                'creds.*.api_key',
+                ['creds.prod.api_key', 'creds.0.api_key'],
+            ],
+            'list in a list' => [
+                ['outer' => ['type' => 'list', 'fields' => ['.inner' => ['type' => 'list', 'fields' => ['.api_key' => ['type' => 'password']]]]]],
+                'outer.*.inner.*.api_key',
+                ['outer.0.inner.1.api_key'],
+            ],
+            'dotted child of a top level section' => [
+                ['sec' => ['type' => 'section', 'fields' => ['.api_key' => ['type' => 'password']]]],
+                'sec.api_key',
+                ['sec.api_key'],
+            ],
+            // Core names an undotted child of a list on its own; Admin2 saves it inside the entry.
+            'undotted child of a list' => [
+                ['connections' => ['type' => 'list', 'fields' => ['.host' => ['type' => 'text'], 'api_key' => ['type' => 'password']]]],
+                'api_key',
+                ['api_key', 'connections.0.api_key'],
+            ],
+            'undotted section in a list' => [
+                ['connections' => ['type' => 'list', 'fields' => ['grp' => ['type' => 'section', 'fields' => ['.api_key' => ['type' => 'password'], 'tok' => ['type' => 'password']]]]]],
+                'grp.api_key',
+                ['grp.api_key', 'tok', 'connections.0.grp.api_key', 'connections.0.tok'],
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $form
+     * @param list<string> $stored
+     */
+    #[Test]
+    #[DataProvider('nestedSecrets')]
+    public function a_secret_is_blocked_where_core_and_admin2_store_it(array $form, string $core, array $stored): void
+    {
+        // The name core's own schema gives the field, with the field types Flex and the form plugin register.
+        $schema = new \Grav\Common\Data\BlueprintSchema();
+        $schema->setTypes([
+            'list' => ['array' => true], 'section' => ['input@' => false], 'fieldset' => ['input@' => false],
+            'element' => ['input@' => false], 'elements' => ['input@' => true],
+        ]);
+        $schema->embed('', ['form' => ['fields' => $form]]);
+        $schema->init();
+        $secrets = array_keys(array_filter($schema->getState()['items'], static fn (array $item): bool => ($item['type'] ?? null) === 'password'));
+        self::assertContains($core, $secrets);
+
+        $access = FieldAccess::fromFields($form, [], [], [], self::caller());
+        foreach ($stored as $path) {
+            self::assertTrue($access->isBlocked($path), $path);
+            self::assertTrue($access->isBlocked($path . '.x'), $path . '.x');
+        }
+
+        // The stored data loses it at every one of those paths.
+        $row = [];
+        foreach ($stored as $path) {
+            $ref = &$row;
+            foreach (explode('.', $path) as $part) {
+                $ref = &$ref[$part];
+            }
+            $ref = 'SECRET';
+            unset($ref);
+        }
+        self::assertStringNotContainsString('SECRET', (string) json_encode($access->stripRow($row)));
+    }
+
+    #[Test]
+    public function a_list_column_or_relation_key_the_blueprint_does_not_declare_can_be_filtered_and_sorted(): void
+    {
+        $access = $this->access(['title', 'legacy_code', 'meta.env', 'header'], ['owner_id']);
+
+        // Not declared at all: read from the stored data like 1.4.22 did.
+        self::assertTrue($access->canFilter('legacy_code', false));
+        self::assertTrue($access->canSort('legacy_code', false));
+        self::assertTrue($access->canFilterExact('owner_id'));
+        self::assertFalse($access->canFilter('owner_id', false));
+        // Under or above a declared field it stays out of reach, and a blocked name never becomes one.
+        self::assertFalse($access->canFilter('meta.env', true));
+        self::assertFalse($access->canSort('header', true));
+        $blocked = $this->access(['twofa_secret', 'billing.card'], ['reset']);
+        self::assertFalse($blocked->canFilter('twofa_secret', true));
+        self::assertFalse($blocked->canSort('billing.card', true));
+        self::assertFalse($blocked->canFilterExact('reset'));
     }
 
     #[Test]

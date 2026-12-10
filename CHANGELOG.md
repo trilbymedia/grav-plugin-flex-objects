@@ -27,7 +27,7 @@
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
-    * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never matches a filter or decides the sort order, except a list of plain values such as tags
+    * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
     * Exports, and lists of a directory without `admin.list.fields`, leave out password and 2FA fields, account credentials and fields `security@` hides
     * The sidebar badge counts from the index, like the overview and `/count`, so it no longer hides unpublished objects
     * An explicit deny on `flex.<type>.<action>` is no longer overridden by the old `admin.flex-object.<action>` grant
@@ -38,6 +38,14 @@
     * The account and group directories keep these rules on their own list columns, and a blueprint that can not be initialised no longer opens every field: filters and sort take the list columns, lists return only plain list column values and the export answers with an error that points at the doctor
     * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own or with a generated `flex.<type>` group
     * Credential names such as `Password` or `Twofa_Secret` are matched whatever their letter case
+    * `search=` only reads the search fields the caller may read: never password, 2FA or `security@` fields, and only the list columns for a caller without `read`
+    * Password and `security@` fields inside a section, fieldset or element of a list, or inside an `array: true` field, stay out of exports and list columns, and so do list entries stored under a key with a dot in it (a host name or an email)
+    * A `security@` field is checked against the account behind an API key, and stays hidden from a key whose scopes do not carry the permission its rule asks for
+    * A blueprint that can not be initialised still keeps password and `security@` list columns, filters and sorting out, and one whose fields can not be read at all returns only the key
+    * The directory's default order is skipped when it names a field the caller may not read
+    * `sort=` on a field orders text naturally and ignores letter case, puts empty values first (last when descending) and gives every page the same order
+    * Fields that `flex-ignore@` leaves out of saving, list columns the blueprint does not declare and detail relation keys can be filtered and sorted again
+    * A filter on a field that holds a date object no longer fails
     * Detail rows under a parent row (`admin.list.detail`) match their foreign key again for anyone who may list, whatever the field's filter setting, instead of showing every row. Only relations of enabled directories the caller may list count
     * An account that only holds the old `admin.super` no longer sees a directory in the sidebar that is explicitly denied to it
     * `order[]=desc` in a list request no longer raises a PHP warning

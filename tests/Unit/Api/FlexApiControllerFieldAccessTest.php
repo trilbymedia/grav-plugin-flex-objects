@@ -52,6 +52,11 @@ class FlexApiControllerFieldAccessTest extends TestCase
     private array $granted = [];
     /** @var list<string>|null Keys of the last value sort, in order. */
     private ?array $selected = null;
+    /** @var list<string> Actions the caller's account passes (`security@`). */
+    private array $passes = [];
+    /** @var list<array{0: string, 1: mixed}> Search calls: the text and the properties. */
+    private array $searched = [];
+    private bool $blueprintFails = false;
 
     protected function setUp(): void
     {
@@ -81,14 +86,17 @@ class FlexApiControllerFieldAccessTest extends TestCase
             'title' => ['type' => 'text'],
             'published' => ['type' => 'toggle'],
             'status' => ['type' => 'select', 'data-options@' => '\Foo::options'],
-            'tax_id' => ['type' => 'text', 'validate' => $this->initialised ? ['ignore' => true] : []],
+            'tax_id' => ['type' => 'text', 'security@' => 'admin.tax'],
             'pin' => ['type' => 'password'],
+            // `flex-ignore@: '!exists'` against the blank object the blueprint is initialised with.
+            'flagged' => ['type' => 'text', 'validate' => $this->initialised ? ['ignore' => true] : []],
         ] + $this->extraFields);
 
         $this->directory = $this->createMock(FlexDirectory::class);
         $this->directory->method('getFlexType')->willReturnCallback(fn () => $this->type);
         $this->directory->method('isEnabled')->willReturn(true);
-        $this->directory->method('getBlueprint')->willReturn($this->blueprint);
+        $this->directory->method('getBlueprint')->willReturnCallback(fn () => $this->blueprintFails ? throw new \RuntimeException('Blueprint file is missing') : $this->blueprint);
+        $this->directory->method('getSearchProperties')->willReturnCallback(fn () => $this->config['data.search.fields'] ?? []);
         $this->directory->method('createObject')->willReturn($this->createMock(FlexObject::class));
         $this->directory->method('getConfig')->willReturnCallback(fn (?string $key = null, $default = null) => $this->config[$key] ?? $default);
         $this->directory->method('getCollection')->willReturnCallback(fn () => $this->collection());
@@ -104,7 +112,8 @@ class FlexApiControllerFieldAccessTest extends TestCase
             ->onlyMethods(['isSuperAdmin', 'translateLabel', 'hasPermission', 'resolvePermission'])
             ->getMock();
         $this->controller->method('isSuperAdmin')->willReturnCallback(fn () => $this->super);
-        $this->controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => $this->super || in_array($permission, $this->granted, true));
+        // Like the real one, no shortcut for a super admin: the account has to hold the permission.
+        $this->controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, [...$this->granted, ...$this->passes], true));
         $this->controller->method('resolvePermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
         $this->controller->method('translateLabel')->willReturnArgument(0);
     }
@@ -236,7 +245,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
         self::assertSame(['title' => 'Dune', 'published' => true, 'header' => ['ok' => 'yes']], $json['k1']);
 
         $csv = (string) $this->controller->export($this->request(['format' => 'csv']))->getBody();
-        self::assertSame('key,title,published,status', trim(explode("\n", substr($csv, 3))[0]));
+        self::assertSame('key,title,published,status,flagged', trim(explode("\n", substr($csv, 3))[0]));
     }
 
     #[Test]
@@ -396,7 +405,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
         $this->extraFields = ['connections' => ['type' => 'list', 'fields' => [
             '.name' => ['type' => 'text'],
             '.api_key' => ['type' => 'password'],
-            '.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
+            '.cost' => ['type' => 'text', 'security@' => 'admin.tax'],
         ]]];
         $object = $this->createMock(FlexObject::class);
         $object->method('getKey')->willReturn('k1');
@@ -536,9 +545,10 @@ class FlexApiControllerFieldAccessTest extends TestCase
             ['key' => 'plain', 'meta' => 'sec-plain', 'tags' => ['green']],
         ];
 
-        // The map holds a value the caller may never read: filtering on its container is no way to it.
+        // The map holds a value the caller may never read: filtering on its container is no way to it. Its other
+        // plain values match like any multi-value field's.
         self::assertSame(['plain'], $this->applyToRows(['meta' => ['contains' => 'sec']]));
-        self::assertSame([], $this->applyToRows(['meta' => ['eq' => 'prod']]));
+        self::assertSame(['map'], $this->applyToRows(['meta' => ['eq' => 'prod']]));
         // A list of plain values (tags) matches when one of them does.
         self::assertSame(['map'], $this->applyToRows(['tags' => ['eq' => 'blue']]));
 
@@ -547,6 +557,156 @@ class FlexApiControllerFieldAccessTest extends TestCase
         self::assertSame(['map', 'plain'], $this->selected);
         $this->view(['sort' => 'meta', 'order' => 'desc'], true);
         self::assertSame(['plain', 'map'], $this->selected);
+    }
+
+    #[Test]
+    public function search_reads_only_the_search_fields_the_caller_may_read(): void
+    {
+        $this->config['data.search.fields'] = ['title', 'tax_id', 'pin', 'status', 'header.reset', 'key'];
+
+        $this->searched = [];
+        $this->view(['search' => 'SE-99'], true);
+        self::assertSame([['SE-99', ['title', 'status', 'key']]], $this->searched);
+
+        // A list-only caller searches the list columns (and the key) alone.
+        $this->searched = [];
+        $this->view(['search' => 'SE-99'], false);
+        self::assertSame([['SE-99', ['title', 'key']]], $this->searched);
+
+        // With no search field left there is no search at all, rather than one that matches nothing.
+        $this->config['data.search.fields'] = ['tax_id', 'pin', 'status'];
+        $this->searched = [];
+        $this->view(['search' => 'SE-99'], false);
+        self::assertSame([], $this->searched);
+    }
+
+    #[Test]
+    public function a_default_order_on_a_blocked_field_is_not_applied(): void
+    {
+        foreach (['tax_id', 'pin', 'hashed_password', 'header.reset'] as $field) {
+            $this->config['admin.list.options'] = ['order' => ['by' => $field, 'dir' => 'asc']];
+            $this->sorted = [];
+            $this->view([], true);
+            $this->view(['order' => 'desc'], false);
+            self::assertSame([], $this->sorted, $field);
+        }
+
+        // The directory's own order is the author's: a field that is not a list column still sorts a list-only caller.
+        $this->config['admin.list.options'] = ['order' => ['by' => 'status', 'dir' => 'desc']];
+        $this->sorted = [];
+        $this->view([], false);
+        self::assertSame([['status' => 'desc']], $this->sorted);
+    }
+
+    #[Test]
+    public function a_value_sort_is_natural_and_total_so_pages_never_overlap(): void
+    {
+        $this->extraFields = ['score' => ['type' => 'text']];
+        $this->config['admin.list.fields']['score'] = null;
+        $this->rows = [
+            ['key' => 'a', 'title' => 'alpha'], ['key' => 'b', 'title' => 'Beta'],
+            ['key' => 'c', 'title' => 'Item 2'], ['key' => 'd', 'title' => 'Item 10'],
+        ];
+        $this->view(['sort' => 'title'], true);
+        self::assertSame(['a', 'b', 'c', 'd'], $this->selected);
+        $this->view(['sort' => 'title', 'order' => 'desc'], true);
+        self::assertSame(['d', 'c', 'b', 'a'], $this->selected);
+
+        // Mixed values: nulls (arrays and objects that are not strings among them) first, numbers, then strings in
+        // natural order; equal values by key. Descending is the exact reverse, keys still ascending among equals.
+        $this->rows = [
+            ['key' => 'k1', 'score' => -5], ['key' => 'k2', 'score' => null], ['key' => 'k3', 'score' => 10],
+            ['key' => 'k4', 'score' => '2a'], ['key' => 'k5', 'score' => '9'], ['key' => 'k6', 'score' => ['x' => 1]],
+            ['key' => 'k7', 'score' => new \DateTimeImmutable('2026-01-01')], ['key' => 'k8', 'score' => 10],
+            ['key' => 'k9', 'score' => true],
+        ];
+        $this->view(['sort' => 'score'], true);
+        self::assertSame(['k2', 'k6', 'k7', 'k1', 'k9', 'k3', 'k8', 'k4', 'k5'], $this->selected);
+        $this->view(['sort' => 'score', 'order' => 'desc'], true);
+        self::assertSame(['k5', 'k4', 'k3', 'k8', 'k9', 'k1', 'k2', 'k6', 'k7'], $this->selected);
+
+        // A filter on such an object just does not match.
+        self::assertSame([], $this->applyToRows(['score' => ['eq' => '2026-01-01']]));
+    }
+
+    #[Test]
+    public function a_scoped_key_only_reads_a_guarded_field_when_its_scopes_carry_the_rule(): void
+    {
+        // The account behind the key passes `admin.tax`.
+        $this->passes = ['admin.tax'];
+
+        self::assertFalse($this->access()->isBlocked('tax_id'));
+        self::assertTrue($this->access(['api.access', 'flex.books.read'])->isBlocked('tax_id'));
+        self::assertFalse($this->access(['api.access', 'flex.books.read', 'admin.tax'])->isBlocked('tax_id'));
+        self::assertFalse($this->access(['admin'])->isBlocked('tax_id'));
+        self::assertFalse($this->access(['*'])->isBlocked('tax_id'));
+
+        // An account that fails the rule never reads it, whatever the key carries.
+        $this->passes = [];
+        self::assertTrue($this->access(['*'])->isBlocked('tax_id'));
+    }
+
+    #[Test]
+    public function a_field_left_out_of_saving_is_still_read(): void
+    {
+        $this->config['admin.list.fields']['flagged'] = null;
+        $access = $this->access();
+
+        self::assertFalse($access->isBlocked('flagged'));
+        self::assertTrue($access->canFilter('flagged', false));
+        self::assertTrue($access->canSort('flagged', false));
+        self::assertSame('x', $access->columnValue('flagged', 'x'));
+    }
+
+    #[Test]
+    public function a_blueprint_that_can_not_be_initialised_still_blocks_secret_and_guarded_columns(): void
+    {
+        $this->initFails = true;
+        // `pin` and `tax_id` are columns here; tax_id's rule can't be checked, so it counts as failed.
+        $this->passes = ['admin.tax'];
+        $this->config['admin.list.fields'] = ['title' => null, 'pin' => null, 'tax_id' => null];
+        $this->others = ['people' => $this->relatedDirectory('people', 'books', 'tax_id')];
+        $this->config['admin.list.detail'] = ['enabled' => true, 'title' => 'T', 'label' => 'L', 'relation' => ['type' => 'people', 'local_key' => 'tax_id', 'foreign_key' => 'owner']];
+
+        self::assertSame(['title'], array_keys($this->knownFilters(['title' => ['eq' => 'a'], 'pin' => ['eq' => '1'], 'tax_id' => ['eq' => '9']], true)));
+        $this->rows = [['key' => 'a', 'title' => 'B', 'tax_id' => '2'], ['key' => 'b', 'title' => 'A', 'tax_id' => '1']];
+        $this->view(['sort' => 'tax_id'], true);
+        self::assertNull($this->selected);
+
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $values = ['title' => 'Dune', 'tax_id' => 'SE-99', 'pin' => '1234'];
+        $object->method('getProperty')->willReturnCallback(static fn (string $name) => $values[$name] ?? null);
+        $object->method('getFormValue')->willReturnCallback(static fn (string $name) => $values[$name] ?? null);
+        $serialize = new ReflectionMethod($this->controller, 'serializeForList');
+        $detail = ['title' => 'T', 'label' => 'L', 'limit' => 5, 'actions' => [], 'can_edit' => true, 'can_delete' => true, 'relation' => ['type' => 'people', 'local_key' => 'tax_id', 'foreign_key' => 'owner', 'sort' => []]];
+        self::assertSame(['key' => 'k1', 'title' => 'Dune', 'pin' => null, 'tax_id' => null], $serialize->invoke($this->controller, $object, ['title', 'pin', 'tax_id'], $detail, [], $this->access(), true));
+    }
+
+    #[Test]
+    public function a_blueprint_whose_fields_can_not_be_read_returns_the_key_alone(): void
+    {
+        $this->blueprintFails = true;
+        $this->config['admin.list.fields'] = ['title' => null, 'key' => null, 'tax_id' => null];
+
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $values = ['title' => 'Dune', 'key' => 'k1', 'tax_id' => 'SE-99'];
+        $object->method('getProperty')->willReturnCallback(static fn (string $name) => $values[$name] ?? null);
+        $serialize = new ReflectionMethod($this->controller, 'serializeForList');
+        self::assertSame(['key' => 'k1', 'title' => null, 'tax_id' => null], $serialize->invoke($this->controller, $object, ['title', 'key', 'tax_id'], null, [], $this->access(), true));
+        self::assertSame(['key'], array_keys($this->knownFilters(['title' => ['eq' => 'a'], 'key' => ['eq' => 'k1']], true)));
+    }
+
+    #[Test]
+    public function a_list_column_the_blueprint_does_not_declare_can_be_filtered_and_sorted(): void
+    {
+        $this->config['admin.list.fields'] = ['title' => null, 'legacy_code' => null];
+
+        self::assertSame(['legacy_code'], array_keys($this->knownFilters(['legacy_code' => ['eq' => 'x']], false)));
+        $this->rows = [['key' => 'a', 'legacy_code' => 'Z'], ['key' => 'b', 'legacy_code' => 'A']];
+        $this->view(['sort' => 'legacy_code'], false);
+        self::assertSame(['b', 'a'], $this->selected);
     }
 
     /**
@@ -577,6 +737,9 @@ class FlexApiControllerFieldAccessTest extends TestCase
      */
     private function access(?array $scopes = null): \Grav\Plugin\FlexObjects\Api\FieldAccess
     {
+        // One controller serves one request: forget what the last call worked out.
+        (new \ReflectionProperty(FlexApiController::class, 'fieldInfo'))->setValue($this->controller, []);
+
         return $this->invoke('fieldInfo', $this->request([], $scopes))['access'];
     }
 
@@ -663,6 +826,11 @@ class FlexApiControllerFieldAccessTest extends TestCase
         });
         $collection->method('select')->willReturnCallback(function (array $keys) use ($collection) {
             $this->selected = $keys;
+
+            return $collection;
+        });
+        $collection->method('search')->willReturnCallback(function (string $search, $properties = null) use ($collection) {
+            $this->searched[] = [$search, $properties];
 
             return $collection;
         });

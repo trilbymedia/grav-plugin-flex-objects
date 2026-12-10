@@ -21,9 +21,10 @@ use function is_string;
  *   filters[field][from]=x / [to]=y   inclusive range: numbers, ISO dates or unix seconds
  *   filters[field][contains]=text     case-insensitive substring, text fields
  *
- * Several operators on one field must all match. A list of plain values (tags, a
- * multi-select) matches when any of its items does; any other array (a map, a
- * nested value) never matches.
+ * Several operators on one field must all match. An array of plain values (tags, a
+ * multi-select, checkboxes, whatever its keys) matches when any of its values does;
+ * an array that holds another array never matches, and neither does an object that
+ * can not be read as a string.
  */
 final class ListFilters
 {
@@ -164,7 +165,7 @@ final class ListFilters
      */
     private static function equals($actual, string $expected, bool $boolean): bool
     {
-        if (is_array($actual)) {
+        if (is_array($actual) || (is_object($actual) && !$actual instanceof \Stringable)) {
             return false;
         }
 
@@ -227,8 +228,8 @@ final class ListFilters
     }
 
     /**
-     * Apply a test to a value, or to any item of a list of plain values. Any other array never matches: what it
-     * holds is not the field's own value.
+     * Apply a test to a value, or to any value of an array of plain values. An array that holds another array never
+     * matches: what it holds is not the field's own value.
      *
      * @param mixed $actual
      */
@@ -250,15 +251,13 @@ final class ListFilters
     }
 
     /**
-     * A list of plain values: what a multi-value field (tags, a multiple select) stores.
+     * An array of plain values: what a multi-value field (tags, a multiple select, checkboxes keyed by their option)
+     * stores. Only its values count, whatever its keys.
      *
      * @param array<array-key, mixed> $value
      */
     private static function isValueList(array $value): bool
     {
-        if (!array_is_list($value)) {
-            return false;
-        }
         foreach ($value as $item) {
             if ($item !== null && !is_scalar($item)) {
                 return false;

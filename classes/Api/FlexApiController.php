@@ -470,13 +470,11 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * The blueprint of the directory with its dynamic fields resolved for the current user: `data-options@` gets
-     * its options and `security@` / `scope@` take their fields away, as they do for an object's own blueprint.
-     * The directory hands out an uninitialised one.
+     * The blueprint of the directory with its dynamic fields resolved: `data-options@` gets its options, as it does
+     * for an object's own blueprint. The directory hands out an uninitialised one.
      */
-    private function initializedBlueprint(FlexDirectory $directory): \Grav\Common\Data\Blueprint
+    private function initializeBlueprint(\Grav\Common\Data\Blueprint $blueprint, FlexDirectory $directory): \Grav\Common\Data\Blueprint
     {
-        $blueprint = $directory->getBlueprint();
         $blueprint->setScope('object');
         $blueprint->setObject($directory->createObject([], ''));
         $blueprint->init();
@@ -486,9 +484,10 @@ class FlexApiController extends AbstractApiController
 
     /**
      * What the list endpoints may do with the directory's fields: one {@see FieldAccess} for the directory and the
-     * caller, used for filters, sort, `fields=`, list columns, the list without columns, export and the metadata.
-     * Worked out once per request and directory, from the blueprint initialised for the caller, without
-     * translating anything. The built-in account and group directories are held to their list columns.
+     * caller, used for filters, sort, search, `fields=`, list columns, the list without columns, export and the
+     * metadata. Worked out once per request and directory, without translating anything. Which fields are blocked
+     * comes from the blueprint's fields as declared and the caller's `security@` checks; the filter kinds come from
+     * the initialised blueprint. The built-in account and group directories are held to their list columns.
      *
      * @return array{access: FieldAccess, flat: array<string, array<string, mixed>>, resolved: callable(string): ?array<string, mixed>}
      */
@@ -501,8 +500,11 @@ class FlexApiController extends AbstractApiController
 
         $listColumns = array_map('strval', array_keys((array) ($directory->getConfig('admin.list.fields') ?? [])));
 
+        $declared = null;
         try {
-            $blueprint = $this->initializedBlueprint($directory);
+            $blueprint = $directory->getBlueprint();
+            $declared = $blueprint->fields();
+            $blueprint = $this->initializeBlueprint($blueprint, $directory);
             $schema = $blueprint->schema();
             $fields = $blueprint->fields();
             $flat = DirectoryFields::flatten($fields);
@@ -518,10 +520,10 @@ class FlexApiController extends AbstractApiController
                 static fn (string $label): string => $label,
                 fn ($options): ?array => $this->normalizeOptionLabels($options, false),
             );
-            $access = FieldAccess::fromFields($fields, $described, $listColumns, $this->detailForeignKeys($directory, $request));
+            $access = FieldAccess::fromFields($declared, $described, $listColumns, $this->detailForeignKeys($directory, $request), $this->securityCheck($request));
         } catch (\Throwable $e) {
             // Broken blueprint, or one that can't be initialised: fail closed.
-            $access = FieldAccess::failed($listColumns);
+            $access = FieldAccess::failed($listColumns, is_array($declared) ? $declared : null);
             $flat = [];
             $resolved = static fn (string $name): ?array => null;
         }
@@ -530,6 +532,35 @@ class FlexApiController extends AbstractApiController
         }
 
         return $this->fieldInfo[$type] = ['access' => $access, 'flat' => $flat, 'resolved' => $resolved];
+    }
+
+    /**
+     * The check a `security@` / `@security` rule on a field runs for this request: the rule's actions are read the way
+     * core reads them (a list of actions all pass, `or:` / `and:` groups as written), and each one has to be granted
+     * to the account (or one of its groups) the same way the API checks every other permission, so an API key is
+     * checked against its own account. A scoped API key also has to carry each action in its scopes.
+     *
+     * @return callable(mixed): bool
+     */
+    private function securityCheck(ServerRequestInterface $request): callable
+    {
+        $user = $this->getUser($request);
+        $allows = fn (string $action): bool => $this->scopeAllows($request, $action) && $this->hasPermission($user, $action);
+
+        $resolve = static function (array $actions, string $op) use (&$resolve, $allows): bool {
+            $count = $left = count($actions);
+            foreach ($actions as $key => $action) {
+                if (!is_int($key)) {
+                    $left -= (int) $resolve((array) $action, (string) $key);
+                } elseif (is_string($action) && $allows($action)) {
+                    $left--;
+                }
+            }
+
+            return $op === 'and' ? $left === 0 : $count !== $left;
+        };
+
+        return static fn ($rule): bool => $resolve((array) $rule, 'and');
     }
 
     /**
@@ -723,14 +754,15 @@ class FlexApiController extends AbstractApiController
         $search = $query['search'] ?? null;
 
         // The sort field is checked against the fields the caller may use; anything else (a secret, an expression
-        // such as `length(hashed_password)`, an unknown name) falls back to the directory's default order.
+        // such as `length(hashed_password)`, an unknown name) falls back to the directory's default order, unless
+        // that one is blocked for the caller as well.
         $sortField = $query['sort'] ?? null;
         if (!is_string($sortField) || $sortField === '' || !$access->canSort($sortField, $mayRead)) {
             $sortField = null;
         }
         $sortOrder = strtolower(is_string($query['order'] ?? null) ? $query['order'] : '');
         $byValue = $sortField !== null && !in_array($sortField, FieldAccess::SORT_PROPERTIES, true);
-        if ($sortField === null && !empty($listOptions['order']['by'])) {
+        if ($sortField === null && !empty($listOptions['order']['by']) && !$access->isBlocked((string) $listOptions['order']['by'])) {
             $sortField = (string) $listOptions['order']['by'];
             $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
         }
@@ -746,9 +778,12 @@ class FlexApiController extends AbstractApiController
             $collection = $this->applyFilters($collection, $filters, $access);
         }
 
-        // Apply search
+        // Search the directory's search fields the caller may read; with none of those left there is no search.
         if (is_string($search) && $search !== '') {
-            $collection = $collection->search($search);
+            $properties = $this->searchProperties($directory, $access, $mayRead);
+            if ($properties !== []) {
+                $collection = $collection->search($search, $properties);
+            }
         }
 
         // A field the caller chose is sorted by the value filters see, an array counting as empty; the directory's
@@ -763,18 +798,78 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * Sort by a field's value, with an array value counting as null so what it holds never decides the order.
+     * The directory's search fields (configured, or the ones core derives) without the blocked ones and, for a caller
+     * without `read`, without anything but the list columns and the key.
+     *
+     * @return list<string>
+     */
+    private function searchProperties(FlexDirectory $directory, FieldAccess $access, bool $mayRead): array
+    {
+        $properties = [];
+        foreach ((array) $directory->getSearchProperties() as $property) {
+            if (!is_string($property) || $property === '' || $access->isBlocked($property)) {
+                continue;
+            }
+            if ($mayRead || $property === 'key' || $access->isListColumn($property)) {
+                $properties[] = $property;
+            }
+        }
+
+        return array_values(array_unique($properties));
+    }
+
+    /**
+     * Sort by a field's value the way the collection sorts (ObjectExpressionVisitor::sortByField(): strings in natural
+     * case-insensitive order, other values with `>`), made total so pages never overlap: an array, or an object that
+     * is not Stringable, counts as null, nulls come first (last in descending order), numbers and booleans come
+     * before strings, and equal values keep the order of their keys.
      */
     private function sortByValue(FlexCollectionInterface $collection, string $field, string $order): FlexCollectionInterface
     {
         $values = [];
         foreach ($collection as $key => $object) {
-            $value = $this->getObjectValue($object, $field);
-            $values[$key] = is_array($value) ? null : $value;
+            $values[(string) $key] = self::sortValue($this->getObjectValue($object, $field));
         }
-        uasort($values, static fn ($a, $b): int => $order === 'desc' ? $b <=> $a : $a <=> $b);
+
+        $direction = $order === 'desc' ? -1 : 1;
+        uksort($values, static function (string $a, string $b) use ($values, $direction): int {
+            $result = self::compareSortValues($values[$a], $values[$b]) * $direction;
+
+            return $result !== 0 ? $result : strcmp($a, $b);
+        });
 
         return $collection->select(array_map('strval', array_keys($values)));
+    }
+
+    /**
+     * A value as {@see sortByValue()} compares it: null, a number, or a string.
+     */
+    private static function sortValue(mixed $value): int|float|string|null
+    {
+        if (is_bool($value)) {
+            return (int) $value;
+        }
+        if (is_int($value) || is_string($value) || (is_float($value) && !is_nan($value))) {
+            return $value;
+        }
+        if ($value instanceof \Stringable) {
+            return (string) $value;
+        }
+
+        return null;
+    }
+
+    private static function compareSortValues(int|float|string|null $a, int|float|string|null $b): int
+    {
+        $rank = static fn ($value): int => $value === null ? 0 : (is_string($value) ? 2 : 1);
+        if ($rank($a) !== $rank($b)) {
+            return $rank($a) <=> $rank($b);
+        }
+        if (is_string($a) && is_string($b)) {
+            return strnatcasecmp($a, $b) <=> 0;
+        }
+
+        return $a <=> $b;
     }
 
     /**
@@ -2327,7 +2422,9 @@ class FlexApiController extends AbstractApiController
         return $collection->filter(function (FlexObjectInterface $object) use ($filters, $access): bool {
             foreach ($filters as $field => $conditions) {
                 $field = (string) $field;
-                if (!ListFilters::matches($this->getObjectValue($object, $field), $conditions, $access->kind($field) === 'boolean')) {
+                // The value as a column would return it: an array without the blocked paths inside it.
+                $value = $access->columnValue($field, $this->getObjectValue($object, $field));
+                if (!ListFilters::matches($value, $conditions, $access->kind($field) === 'boolean')) {
                     return false;
                 }
             }

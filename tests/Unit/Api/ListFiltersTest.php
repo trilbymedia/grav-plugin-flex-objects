@@ -149,4 +149,34 @@ class ListFiltersTest extends TestCase
         self::assertFalse(ListFilters::matches(2005, ['from' => '1990', 'to' => '2000']));
         self::assertTrue(ListFilters::matches('Le Guin', ['contains' => 'guin', 'eq' => 'Le Guin']));
     }
+
+    #[Test]
+    public function an_array_of_plain_values_matches_on_its_values_whatever_its_keys(): void
+    {
+        // Checkboxes store their choices keyed by option, and a list that lost an item keeps its numeric keys.
+        self::assertTrue(ListFilters::matches(['wifi' => 'wifi', 'pool' => 'pool'], ['eq' => 'wifi']));
+        self::assertTrue(ListFilters::matches([1 => 'b', 4 => 'c'], ['in' => ['c']]));
+        self::assertTrue(ListFilters::matches(['wifi' => 'Wi-Fi'], ['contains' => 'fi']));
+        // Only the values count, never the keys, and an array that holds another array never matches.
+        self::assertFalse(ListFilters::matches(['wifi' => 'yes'], ['eq' => 'wifi']));
+        self::assertFalse(ListFilters::matches(['a' => ['wifi'], 'b' => 'x'], ['eq' => 'x']));
+    }
+
+    #[Test]
+    public function an_object_that_is_not_a_string_never_matches_and_never_fails(): void
+    {
+        $date = new \DateTimeImmutable('2026-05-05');
+        self::assertFalse(ListFilters::matches($date, ['eq' => '2026-05-05']));
+        self::assertFalse(ListFilters::matches($date, ['in' => ['x']]));
+        self::assertFalse(ListFilters::matches($date, ['contains' => '2026']));
+        self::assertFalse(ListFilters::matches([$date], ['eq' => 'x']));
+
+        $stringable = new class () implements \Stringable {
+            public function __toString(): string
+            {
+                return 'Dune';
+            }
+        };
+        self::assertTrue(ListFilters::matches($stringable, ['eq' => 'Dune']));
+    }
 }
