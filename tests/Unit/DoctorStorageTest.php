@@ -488,7 +488,7 @@ class DoctorStorageTest extends TestCase
      */
     private function storage(string $type, FlexDb $db, array $options = []): DatabaseStorage
     {
-        return new DatabaseStorage(['type' => $type, 'db' => $db, 'media_folder' => $this->dir . '/media'] + $options);
+        return new DatabaseStorage(['type' => $type, 'db' => $db, 'media_folder' => 'user-data://flex-doctor-media'] + $options);
     }
 
     /**

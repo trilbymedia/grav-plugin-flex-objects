@@ -219,6 +219,22 @@ class DatabaseStorageTest extends StorageTestCase
     }
 
     #[Test]
+    public function a_media_folder_outside_user_data_is_refused(): void
+    {
+        foreach (['user://pages', '/var/www/site', 'tmp/media', 'user-data://../pages', 'user-data://a/../../b', 'user-data://'] as $folder) {
+            try {
+                new DatabaseStorage(['type' => 'cats', 'db' => $this->flexDb(), 'media_folder' => $folder]);
+                self::fail("media_folder '{$folder}' must be refused");
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString('user-data://', $e->getMessage());
+            }
+        }
+
+        $storage = new DatabaseStorage(['type' => 'cats', 'db' => $this->flexDb(), 'media_folder' => 'user-data://cat-media']);
+        self::assertSame($this->root . '/data/cat-media/tom', $storage->getMediaPath('tom'));
+    }
+
+    #[Test]
     public function a_type_longer_than_64_characters_is_refused(): void
     {
         $this->expectException(\InvalidArgumentException::class);

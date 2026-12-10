@@ -73,7 +73,7 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     private int $existingKeysCalls = 0;
 
     /**
-     * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder`, `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), and from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`. Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
+     * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder` (a `user-data://` path, like `index_file`), `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), and from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`. Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
      *
      * @param array<string, mixed> $options
      */
@@ -94,8 +94,8 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $this->mediaFolder = is_string($options['media_folder'] ?? null) && $options['media_folder'] !== ''
             ? rtrim($options['media_folder'], '/')
             : "user-data://flex-objects/.media/{$type}";
-        if (str_contains($this->mediaFolder, '..') || str_contains($this->mediaFolder, "\0")) {
-            throw new InvalidArgumentException(sprintf('Storage option `media_folder` of flex type "%s" must not contain `..`', $type));
+        if (!static::isAllowedIndexFile($this->mediaFolder)) {
+            throw new InvalidArgumentException(sprintf('Storage option `media_folder` of flex type "%s" must be a user-data:// path without `..`', $type));
         }
 
         $this->initIndexOptions($options);

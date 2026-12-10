@@ -133,13 +133,16 @@ abstract class TrashTestCase extends TestCase
             ],
             'reviews' => [
                 "  title:\n    type: text\n  book:\n    type: relation\n    to: books\n    on_delete: cascade\n",
-                ['class' => DatabaseStorage::class, 'options' => ['media_folder' => self::$root . '/media/reviews']],
+                ['class' => DatabaseStorage::class, 'options' => ['media_folder' => 'user-data://' . basename(self::$relative) . '/media/reviews']],
             ],
             'notes' => [
                 "  title:\n    type: text\n  book:\n    type: relation\n    to: books\n    on_delete: cascade\n",
                 ['class' => FolderStorage::class, 'options' => ['folder' => "{$rel}/data/notes"]],
             ],
         ];
+
+        // Database media folders are user-data:// paths: this test's own prefix leads to its folder.
+        Grav::instance()['locator']->addPath('user-data', basename($rel), $rel);
 
         $this->directories = [];
         foreach ($site as $type => [$fields, $storage]) {

@@ -109,7 +109,7 @@ abstract class StorageTestCase extends TestCase
         return match ($kind) {
             'simple' => new SimpleStorage(['folder' => "{$this->relative}/simple/{$type}.json"] + $options),
             'folder' => new FolderStorage(['folder' => "{$this->relative}/folder/{$type}"] + $options),
-            'database' => new DatabaseStorage(['type' => $type, 'db' => $this->flexDb(), 'media_folder' => "{$this->root}/media/{$type}"] + $options),
+            'database' => new DatabaseStorage(['type' => $type, 'db' => $this->flexDb(), 'media_folder' => "user-data://media/{$type}"] + $options),
         };
     }
 

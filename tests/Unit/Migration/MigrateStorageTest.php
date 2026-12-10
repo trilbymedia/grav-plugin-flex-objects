@@ -205,7 +205,7 @@ class MigrateStorageTest extends StorageTestCase
         self::assertTrue($result['ok'], json_encode($result['verify']));
         self::assertSame(2, $result['media_files']);
 
-        $dbMedia = $this->root . '/media/' . self::TYPE . '/thing-02';
+        $dbMedia = $this->root . '/data/media/' . self::TYPE . '/thing-02';
         self::assertSame('JPEGDATA', file_get_contents($dbMedia . '/photo.jpg'));
         self::assertSame('PDFDATA', file_get_contents($dbMedia . '/sub/doc.pdf'));
         self::assertFileDoesNotExist($dbMedia . '/item.json', 'The data file is not media');
@@ -361,7 +361,7 @@ class MigrateStorageTest extends StorageTestCase
         $db = $this->database();
         self::assertTrue($this->migration($folder, $db)->run()['ok']);
 
-        $copy = $this->root . '/media/' . self::TYPE . '/thing-01/a.txt';
+        $copy = $this->root . '/data/media/' . self::TYPE . '/thing-01/a.txt';
         file_put_contents($copy, 'two');
         $verify = $this->migration($this->folder(), $this->database())->verify();
         self::assertFalse($verify['ok']);
