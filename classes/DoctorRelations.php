@@ -124,6 +124,7 @@ trait DoctorRelations
         }
 
         $items = array_merge($items, $this->checkIndexFields($directory, $relations, $indexed));
+        $items = array_merge($items, $this->checkRelationSorts($directory, $relations, $flex));
 
         if ($flex) {
             $items = array_merge($items, $this->checkDeleteCycles($flex, $type, $relations));
@@ -141,6 +142,42 @@ trait DoctorRelations
                     }
                 }
             }
+        }
+
+        return $items;
+    }
+
+    /**
+     * A multiple relation holds a list of keys, which has no order of its own, so a list sorted by one is not sorted
+     * at all: the directory's default order (`admin.list.options.order`) and the order of the rows a detail panel
+     * lists (`admin.list.detail.relation.sort`, a field of the detail's directory) are then left out.
+     *
+     * @param array<string, FlexRelation> $relations
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    private function checkRelationSorts(FlexDirectory $directory, array $relations, ?Flex $flex): array
+    {
+        $items = [];
+        $isMultiple = static fn (array $relations, mixed $field): bool => is_string($field) && isset($relations[$field]) && $relations[$field]->multiple;
+
+        $order = $directory->getConfig('admin.list.options.order.by');
+        if ($isMultiple($relations, $order)) {
+            $items[] = $this->warning(
+                "The default order is by `{$order}`, a relation that holds several keys, so the list keeps its storage order.",
+                'Order by another field in `admin.list.options.order.by`, such as a title or a date.'
+            );
+        }
+
+        $detail = $directory->getConfig('admin.list.detail');
+        $relation = is_array($detail) && !empty($detail['enabled']) && is_array($detail['relation'] ?? null) ? $detail['relation'] : null;
+        $sort = $relation['sort'] ?? null;
+        $field = is_array($sort) ? ($sort['by'] ?? array_key_first($sort)) : null;
+        $target = $flex && is_string($relation['type'] ?? null) ? $flex->getDirectory($relation['type']) : null;
+        if ($target && method_exists($target, 'getRelations') && $isMultiple($target->getRelations(), $field)) {
+            $items[] = $this->warning(
+                "`admin.list.detail` sorts its {$relation['type']} rows by `{$field}`, a relation that holds several keys, so they keep their storage order.",
+                'Sort the detail rows by another field in `admin.list.detail.relation.sort`.'
+            );
         }
 
         return $items;

@@ -209,6 +209,8 @@ In Twig, an object's relations are a method call away:
 
 `preloadRelated()` loads the authors of the whole list at once instead of one per book. Relations inside `list` fields and relations to pages are not supported yet.
 
+Lists can be sorted by a single relation (by the key it holds), but not by a `multiple` one: a list of keys has no order of its own, so `sort=genres` keeps the list's usual order, and Admin2 doesn't offer that column for sorting. The doctor warns when a directory's default order (`admin.list.options.order.by`) or a detail panel's `relation.sort` names a multiple relation.
+
 ## Configuration
 
 Settings live in `user/config/plugins/flex-objects.yaml`, or under **Plugins > Flex Objects** in Admin2:

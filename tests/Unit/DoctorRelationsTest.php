@@ -281,6 +281,24 @@ class DoctorRelationsTest extends TestCase
     }
 
     #[Test]
+    public function sorting_by_a_relation_that_holds_several_keys_is_a_warning(): void
+    {
+        // The default order: a single relation sorts by key, a multiple one has no order.
+        $this->site['books']['config'] = ['admin.list.options.order.by' => 'author'];
+        self::assertSame([], $this->check('books'));
+        $this->site['books']['config'] = ['admin.list.options.order.by' => 'genres'];
+        self::assertSame(['warning: The default order is by `genres`, a relation that holds several keys, so the list keeps its storage order.'], $this->check('books'));
+
+        // A detail panel's sort names a field of the directory it lists, in either form the API reads.
+        foreach ([['by' => 'genres', 'dir' => 'desc'], ['genres' => 'asc']] as $sort) {
+            $this->site['genres']['config'] = ['admin.list.detail' => ['enabled' => true, 'relation' => ['type' => 'books', 'local_key' => 'title', 'foreign_key' => 'title', 'sort' => $sort]]];
+            self::assertSame(['warning: `admin.list.detail` sorts its books rows by `genres`, a relation that holds several keys, so they keep their storage order.'], $this->check('genres'));
+        }
+        $this->site['genres']['config']['admin.list.detail']['relation']['sort'] = ['by' => 'year'];
+        self::assertSame([], $this->check('genres'));
+    }
+
+    #[Test]
     public function a_detail_panel_a_relation_already_covers_is_an_uncounted_info_note(): void
     {
         $this->site['authors']['config'] = ['admin.list.detail' => ['enabled' => true, 'relation' => ['type' => 'books', 'local_key' => 'key', 'foreign_key' => 'author']]];
