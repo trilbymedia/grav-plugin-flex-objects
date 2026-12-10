@@ -18,6 +18,10 @@
     * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
     * A `database:` plugin setting (with its own Database section) for the one database behind database storage: SQLite by default, MySQL, MariaDB or PostgreSQL, a table prefix so two sites can share a database, and an optional named connection of the Database plugin. Nothing connects until a directory uses it
     * The plugin creates its own tables (`flex_objects`, `flex_values`) on SQLite by itself and on server databases with `bin/plugin flex-objects db migrate`; `db status` shows the engine, the target without credentials and pending steps
+    * Collection builder API for super admins: `GET /flex-objects/builder/palette`, `GET` and `PUT /flex-objects/{type}/builder`, `POST /flex-objects/builder/preview` and `POST /flex-objects/builder`. It edits and creates short-form blueprints in `user/blueprints/flex-objects/` only, keeps fields and settings it can't edit exactly as they were, checks every change with the doctor before writing, refuses a file changed since it was loaded, and keeps the last 20 versions of each blueprint in `user/data/flex-objects/.blueprint-backups/`
+    * New collections from the builder keep deleted objects in the trash for 30 days by default, and can be enabled in the same request
+    * The directories overview lists `builder` in `meta.features` and each directory's `builder` status (editable, or why not) when the caller may use the builder
+    * The doctor can check a blueprint before it is written to disk
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
