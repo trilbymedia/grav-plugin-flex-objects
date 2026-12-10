@@ -274,6 +274,21 @@ class TrashApiTest extends TrashTestCase
     }
 
     #[Test]
+    public function a_delete_without_trash_gives_no_entry_when_its_cascade_went_to_another_trash(): void
+    {
+        $this->buildSite(['reviews' => true]);
+        $this->seed();
+        $response = $this->call('delete', ['type' => 'books', 'key' => 'hobbit']);
+        self::assertSame(204, $response->getStatusCode());
+        self::assertSame(['reviews/r1', 'reviews/r2'], $this->trashed());
+        self::assertSame('', $response->getHeaderLine('X-Flex-Trash-Entry'));
+
+        $this->controller = null;
+        $body = $this->json($this->call('batch', ['type' => 'books'], [], ['action' => 'delete', 'keys' => ['dune']]))['data'];
+        self::assertSame([['key' => 'dune', 'ok' => true]], $body['results']);
+    }
+
+    #[Test]
     public function the_metadata_says_whether_the_directory_has_trash(): void
     {
         $this->seed();

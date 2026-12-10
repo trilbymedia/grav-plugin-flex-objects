@@ -109,7 +109,8 @@ class TrashCaptureTest extends TrashTestCase
         self::assertCount(1, $heads);
         self::assertSame([['type' => 'notes', 'key' => 'n1']], $heads[0]['lost']);
         self::assertFalse($heads[0]['root']);
-        self::assertSame($heads[0]['id'], $this->trash->entryFor('books', 'hobbit'));
+        // The entry belongs to reviews: the delete of the book has nothing to restore with.
+        self::assertNull($this->trash->entryFor('books', 'hobbit'));
     }
 
     #[Test]

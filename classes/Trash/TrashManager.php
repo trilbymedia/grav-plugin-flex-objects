@@ -367,7 +367,9 @@ final class TrashManager
         $pending = $this->pending[$objectId] ?? null;
         if ($pending !== null) {
             unset($this->pending[$objectId]);
-            if ($this->store->commit($pending['type'], $pending['id']) && $pending['head']) {
+            // Only the root's own entry answers for the delete: when the root has no trash, the entries of a cascade
+            // belong to the other collections and restore from their own trash.
+            if ($this->store->commit($pending['type'], $pending['id']) && $pending['head'] && $objectId === $pending['root']) {
                 $this->heads[$pending['root']] = $pending['id'];
             }
             $this->sweep($type);
@@ -379,8 +381,8 @@ final class TrashManager
     }
 
     /**
-     * The trash entry that heads the batch of the last delete of an object in this request (to restore with), or
-     * null when nothing went to the trash.
+     * The trash entry of the last delete of an object in this request (to restore the batch with), or null when the
+     * object itself did not go to the trash, even if a cascade put objects of other collections there.
      */
     public function entryFor(string $type, string $key): ?string
     {
