@@ -1,3 +1,29 @@
+# v2.0.0
+## 12/09/2026
+
+1. [](#new)
+    * Short-form blueprints: a title, `form.fields` and a few field hints (`list`, `search`, `filter`) give a full directory, with storage, list columns, search, menu, route and permissions filled in by Grav 2.2.43
+    * Blueprints without `config.admin` get a `flex.<type>` permission group, listed under Flex Directories; the generic `admin.flex-object.*` grants keep working for them
+    * The directories overview reports each directory's object count, last change, what the caller may do (`can`) and its export formats, and can list blueprints that are not enabled yet (`include=available`)
+    * Directory metadata lists every data field with its filter control (yes/no, choice, date range, number range or text), whether the caller may export, and whether objects keep their own media
+    * Typed list filters: `filters[field][from]`, `[to]`, `[contains]` and lists of accepted values, alongside the exact matches that already worked
+    * List columns can be chosen per request with `fields=a,b,c`
+    * `POST /flex-objects/{type}/batch` updates or deletes up to 500 objects in one request and reports every key on its own
+    * Export as CSV, JSON or YAML of the current list view (search, filters, sort and selected keys applied)
+    * Draft media: files added while creating an object wait in a private draft owned by the uploader and move into the object's folder when it is saved
+    * `GET /flex-objects/{type}/count`, used for live sidebar counts in Admin2
+    * `bin/plugin flex-objects doctor` checks every directory for broken YAML, missing files and classes, unwritable storage, unknown list or search fields and directories no group may use; super admins see the same findings in Admin2
+    * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
+    * New `flex_batch_objects` MCP tool
+2. [](#improved)
+    * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
+    * README rewritten for the short form, Grav 2 and Admin2
+    * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
+    * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
+3. [](#bugfix)
+    * A blueprint with broken YAML no longer stops every API request with an error; it is left out of the sidebar and permissions and reported by the doctor
+    * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
+
 # v1.4.22
 ## 12/08/2026
 
