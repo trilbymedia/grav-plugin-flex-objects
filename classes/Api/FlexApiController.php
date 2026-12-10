@@ -258,7 +258,11 @@ class FlexApiController extends AbstractApiController
 
         $search = $query['search'] ?? null;
         $sortField = $query['sort'] ?? null;
-        $sortOrder = strtolower($query['order'] ?? '');
+        // A sort the directory does not list falls back to its configured order.
+        if (!is_string($sortField) || !$this->canUseListField($directory, $sortField, true)) {
+            $sortField = null;
+        }
+        $sortOrder = strtolower(is_string($query['order'] ?? null) ? $query['order'] : '');
         if ($sortField === null && !empty($listOptions['order']['by'])) {
             $sortField = (string) $listOptions['order']['by'];
             $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
@@ -269,6 +273,11 @@ class FlexApiController extends AbstractApiController
 
         $collection = $directory->getCollection();
         $filters = $this->parseFilters($query['filters'] ?? []);
+        $filters = array_filter(
+            $filters,
+            fn(string $field): bool => $this->canUseListField($directory, $field, false),
+            ARRAY_FILTER_USE_KEY
+        );
 
         if ($filters) {
             $collection = $this->applyFilters($collection, $filters);
@@ -490,10 +499,11 @@ class FlexApiController extends AbstractApiController
         }
 
         $collection = $directory->getCollection();
+        $secret = FieldAccess::secretFields($this->schemaItems($directory));
         $data = [];
 
         foreach ($collection as $object) {
-            $data[$object->getKey()] = $object->jsonSerialize();
+            $data[$object->getKey()] = FieldAccess::stripRow((array) $object->jsonSerialize(), $secret);
         }
 
         $yaml = \Grav\Common\Yaml::dump($data, 10, 2);
@@ -1419,8 +1429,63 @@ class FlexApiController extends AbstractApiController
         });
     }
 
+    /**
+     * Whether a client may filter on (or, with $sorting, sort by) a field of this directory: a plain dotted name of
+     * a list column or a blueprint field that is not a secret one. Accounts and groups only take their list columns.
+     */
+    private function canUseListField(FlexDirectory $directory, string $name, bool $sorting): bool
+    {
+        if (!FieldAccess::isPlainName($name) || FieldAccess::isForbiddenName($name)) {
+            return false;
+        }
+
+        $items = $this->schemaItems($directory);
+        if (FieldAccess::isSecretField($name, FieldAccess::secretFields($items))) {
+            return false;
+        }
+
+        if ($name === 'key' || (!$sorting && $name === 'id')) {
+            return true;
+        }
+
+        $listColumns = array_map('strval', array_keys((array) ($directory->getConfig('admin.list.fields') ?? [])));
+        if (in_array($name, $listColumns, true)) {
+            return true;
+        }
+
+        if (in_array($directory->getFlexType(), self::DEDICATED_WRITE_ONLY_TYPES, true)) {
+            return false;
+        }
+
+        if ($sorting && in_array($name, FieldAccess::SORT_PROPERTIES, true)) {
+            return true;
+        }
+
+        return isset($items[$name]) && is_array($items[$name]);
+    }
+
+    /**
+     * The fields of the directory's blueprint by dotted name.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function schemaItems(FlexDirectory $directory): array
+    {
+        try {
+            $state = $directory->getBlueprint()->schema()->getState();
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return is_array($state) && is_array($state['items'] ?? null) ? $state['items'] : [];
+    }
+
     private function getObjectValue(FlexObjectInterface $object, string $field): mixed
     {
+        if (FieldAccess::isForbiddenName($field)) {
+            return null;
+        }
+
         if ($field === 'key' || $field === 'id') {
             return $object->getKey();
         }

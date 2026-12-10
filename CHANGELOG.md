@@ -1,3 +1,10 @@
+# v1.4.23
+## 12/09/2026
+
+1. [](#bugfix)
+    * The list API only sorts and filters on a directory's own fields, and never on password or account secret fields. A sort or filter on any other name is ignored
+    * Export leaves out password fields
+
 # v1.4.22
 ## 12/08/2026
 
