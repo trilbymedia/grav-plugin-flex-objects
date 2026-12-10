@@ -246,8 +246,9 @@ class FlexApiController extends AbstractApiController
             }
         }
 
-        // Collection builder: offered to super admins who may also save the plugin config.
-        $features = ['trash'];
+        // What this plugin version can do, so Admin2 shows only the UI that has a server behind it. The builder is
+        // offered to super admins who may also save the plugin config.
+        $features = ['relations', 'trash'];
         if ($isSuper && $this->mayWritePluginConfig($request)) {
             $features[] = 'builder';
             $builder = new \Grav\Plugin\FlexObjects\Builder\BlueprintBuilder(new \Grav\Plugin\FlexObjects\Builder\BuilderSite($this->grav));
@@ -255,6 +256,7 @@ class FlexApiController extends AbstractApiController
                 $result[$i]['builder'] = $builder->status((string) $item['type']);
             }
         }
+        $features[] = 'database';
 
         return ApiResponse::create($result, 200, [], ['features' => $features]);
     }

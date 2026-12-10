@@ -69,7 +69,7 @@ trait ServesTrash
             page: $pagination['page'],
             perPage: $pagination['per_page'],
             baseUrl: $this->getApiBaseUrl() . '/flex-objects/' . $type . '/trash',
-            extraMeta: ['trash' => $trash->settings($directory)],
+            extraMeta: ['trash' => $trash->settings($directory) + ['count' => $trash->count($type)]],
             query: $search !== '' ? ['search' => $search] : [],
         );
     }

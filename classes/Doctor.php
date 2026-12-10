@@ -11,9 +11,11 @@ use Grav\Common\Yaml;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Throwable;
 use function in_array;
+use function is_a;
 use function is_array;
 use function is_string;
 
@@ -27,6 +29,7 @@ use function is_string;
 class Doctor
 {
     use DoctorRelations;
+    use DoctorStorage;
 
     /** Properties every Flex object has without a form field. */
     /** Types with their own Admin2 screens. */
@@ -124,11 +127,15 @@ class Doctor
         } catch (Throwable $e) {
             return [$this->error(
                 "Directory {$directory->getFlexType()} fails to load: {$e->getMessage()}",
-                'Check the blueprint against a working one, such as the Contacts sample.'
+                $this->loadHint($e->getMessage())
             )];
         }
 
         $items = array_merge($items, $this->checkStorage($directory));
+        $items = array_merge($items, $this->checkDatabase($directory));
+        $items = array_merge($items, $this->checkTrash($directory));
+        $items = array_merge($items, $this->checkMigration($directory));
+        $items = array_merge($items, $this->checkScale($directory));
         $items = array_merge($items, $this->checkRelations($directory, $blueprint, $schema));
 
         // A custom object class can answer for properties no form field declares (a page's `menu` or `full_route`),
@@ -239,6 +246,11 @@ class Doctor
             if (!is_a($class, FlexStorageInterface::class, true)) {
                 return [$this->error("Storage class {$class} is not a FlexStorageInterface.", 'Use one of the Flex storage classes, such as SimpleStorage or FolderStorage.')];
             }
+        }
+
+        // A database has no folder: checkDatabase() looks at it.
+        if (is_string($class) && is_a($class, DatabaseStorage::class, true)) {
+            return [];
         }
 
         try {

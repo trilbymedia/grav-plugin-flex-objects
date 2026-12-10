@@ -7,6 +7,7 @@ namespace Grav\Plugin\FlexObjects\Tests\Unit;
 use Grav\Common\Config\Config;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\BlueprintSchema;
+use Grav\Common\Flex\Types\Generic\GenericIndex;
 use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexDirectory;
@@ -141,7 +142,7 @@ class DoctorTest extends TestCase
     /**
      * @param array<string, mixed> $config
      */
-    private function directory(array $config, string $type = 'books'): FlexDirectory
+    private function directory(array $config, string $type = 'books', int $objects = 0): FlexDirectory
     {
         $file = $this->dir . "/{$type}.yaml";
         file_put_contents($file, "title: Books\n");
@@ -158,6 +159,11 @@ class DoctorTest extends TestCase
         $directory->method('getObjectClass')->willReturn(GenericObject::class);
         $directory->method('getStorageFolder')->willReturn($this->dir . '/data');
         $directory->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => $key === null ? $config : ($config[$key] ?? $default));
+        $entries = [];
+        for ($i = 1; $i <= $objects; $i++) {
+            $entries["o{$i}"] = ['key' => "o{$i}", 'storage_key' => "o{$i}", 'storage_timestamp' => 1];
+        }
+        $directory->method('getIndex')->willReturn(new GenericIndex($entries, $directory));
 
         return $directory;
     }

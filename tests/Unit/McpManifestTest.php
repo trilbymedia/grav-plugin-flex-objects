@@ -67,6 +67,8 @@ class McpManifestTest extends TestCase
             'flex_update_object',
             'flex_delete_object',
             'flex_batch_objects',
+            'flex_list_trash',
+            'flex_restore_trash',
             'flex_list_media',
             'flex_delete_media',
         ], array_column($this->collector->tools(), 'name'));
@@ -86,6 +88,34 @@ class McpManifestTest extends TestCase
 
         self::assertSame(['type'], $tools['flex_create_object']['path_params']);
         self::assertSame(['type', 'key'], $tools['flex_update_object']['path_params']);
+    }
+
+    #[Test]
+    public function the_trash_tools_read_and_restore_and_nothing_purges_or_builds(): void
+    {
+        $tools = array_column($this->collector->tools(), null, 'name');
+
+        self::assertSame(['GET', '/flex-objects/{type}/trash'], [$tools['flex_list_trash']['method'], $tools['flex_list_trash']['path']]);
+        self::assertSame(['type', 'page', 'per_page', 'search'], array_keys($tools['flex_list_trash']['input_schema']['properties']));
+
+        $restore = $tools['flex_restore_trash'];
+        self::assertSame(['POST', '/flex-objects/{type}/trash/{id}/restore'], [$restore['method'], $restore['path']]);
+        self::assertSame(['type', 'id', 'scope'], array_keys($restore['input_schema']['properties']));
+        self::assertSame(['type', 'id'], $restore['path_params']);
+        self::assertSame(['batch', 'entry'], $restore['input_schema']['properties']['scope']['enum']);
+        self::assertSame(['type', 'id'], $restore['input_schema']['required']);
+        foreach (['restored', 'relinked', 'skipped'] as $word) {
+            self::assertStringContainsString($word, $restore['description']);
+        }
+
+        // Purging and the collection builder are for a person: no tool takes those routes or offers `permanent`.
+        foreach ($tools as $name => $tool) {
+            self::assertStringNotContainsString('builder', $tool['path'], $name);
+            self::assertFalse($tool['method'] === 'DELETE' && str_contains($tool['path'], '/trash'), "{$name} purges the trash");
+            self::assertArrayNotHasKey('permanent', (array) ($tool['input_schema']['properties'] ?? []), $name);
+        }
+        self::assertStringContainsString('restore_trash', $tools['flex_delete_object']['description']);
+        self::assertStringContainsString('trash', $tools['flex_get_directory']['description']);
     }
 
     #[Test]
@@ -114,7 +144,7 @@ class McpManifestTest extends TestCase
 
         // The route decides per directory (api.contacts.read, ...); a manifest
         // permission would hide these from keys scoped to one directory.
-        foreach (['flex_list_objects', 'flex_get_object', 'flex_list_related', 'flex_get_references', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_media', 'flex_delete_media'] as $name) {
+        foreach (['flex_list_objects', 'flex_get_object', 'flex_list_related', 'flex_get_references', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_trash', 'flex_restore_trash', 'flex_list_media', 'flex_delete_media'] as $name) {
             self::assertNull($tools[$name], $name);
         }
         foreach (['flex_list_directories', 'flex_get_directory', 'flex_get_blueprint'] as $name) {

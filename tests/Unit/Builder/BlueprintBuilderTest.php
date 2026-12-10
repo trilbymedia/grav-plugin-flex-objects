@@ -9,6 +9,7 @@ use Grav\Common\Flex\Types\Generic\GenericIndex;
 use Grav\Common\Grav;
 use Grav\Common\Yaml;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Plugin\FlexObjects\Builder\BlueprintBuilder;
 use Grav\Plugin\FlexObjects\Builder\BuilderException;
 use Grav\Plugin\FlexObjects\Builder\BuilderModel;
@@ -16,6 +17,7 @@ use Grav\Plugin\FlexObjects\Builder\BuilderSite;
 use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
 use Grav\Plugin\FlexObjects\Doctor;
 use Grav\Plugin\FlexObjects\Flex;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
@@ -523,6 +525,8 @@ YAML, $written);
         self::assertSame(['storage'], array_column(array_filter($e->getExtra()['doctor'], static fn ($i) => isset($i['code'])), 'code'));
 
         $this->site->storageTypes = ['files', 'database'];
+        // The doctor now says when `storage: database` has no registered storage type behind it.
+        FlexDirectoryConfig::registerStorageType('database', DatabaseStorage::class);
         $this->builder->create(self::json($model), false);
         $blueprint = Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'));
         self::assertSame('database', $blueprint['storage']);

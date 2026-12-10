@@ -36,8 +36,10 @@ tools:
       with their field types and option labels, edit and export configuration,
       searchable fields, and `relations`: `forward` lists its relation fields
       (the directory each points at) and `inverse` lists the relations of other
-      directories pointing at it, whose names list_related takes. Use
-      get_blueprint for the full field definitions.
+      directories pointing at it, whose names list_related takes, and `trash`:
+      whether deleted objects go to a trash (`enabled`), for how many days
+      (`days`) and, for callers who may delete, how many entries it holds
+      (`count`). Use get_blueprint for the full field definitions.
     method: GET
     path: /flex-objects/{type}/metadata
     permission: api.access
@@ -195,11 +197,14 @@ tools:
   - name: delete_object
     title: Delete a Flex object
     description: >
-      Delete a Flex object and, for folder-stored directories, the media stored
-      with it. Returns nothing on success. Relations decide what else happens:
-      objects pointing at it are cleared or deleted with it, and when some still
-      block the delete it fails with a 409 listing them (get_references says so
-      beforehand).
+      Delete a Flex object and the media stored with it. Returns nothing on
+      success. Relations decide what else happens: objects pointing at it are
+      cleared or deleted with it, and when some still block the delete it fails
+      with a 409 listing them (get_references says so beforehand). When the
+      directory has trash enabled (get_directory says so under `trash`), the
+      object and everything deleted with it go to the trash instead of being
+      removed for good: list_trash finds the entry, newest first, and
+      restore_trash brings it back.
     method: DELETE
     path: /flex-objects/{type}/{key}
     input:
@@ -232,6 +237,51 @@ tools:
           type: object
           description: "For update: the fields to set, named per the directory blueprint"
           additionalProperties: true
+
+  - name: list_trash
+    title: List the trash of a Flex directory
+    description: >
+      List the entries in the trash of a Flex directory, newest first, with
+      paging and a search over their label or key. Each entry has its `id`,
+      the deleted object's `key` and `label`, when and by whom it was deleted,
+      and its `batch`: the objects deleted in the same action (a delete that
+      cascaded) share one batch, with `batch_size` entries and `batch_root`
+      naming the object the person actually deleted. `meta.trash` gives the
+      directory's retention in days and the number of entries. Only
+      directories with trash enabled keep entries; the caller needs the delete
+      permission on the directory.
+    method: GET
+    path: /flex-objects/{type}/trash
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string, description: "Matches the entry's label or key" }
+
+  - name: restore_trash
+    title: Restore a Flex object from the trash
+    description: >
+      Bring a deleted object back from the trash, as it was when it was
+      deleted. By default the whole batch comes back with it: the objects that
+      were deleted along with it, and the references that the delete cleared
+      in other objects are set again when those fields are still empty. With
+      scope `entry` only this entry is restored. The result lists what was
+      `restored`, what was `relinked`, what was `skipped` (with a reason, such
+      as the field having a new value) and any relation keys that point at
+      objects that no longer exist (`dangling`). Fails with a 409 when an
+      object with the same key exists again (`flex_trash_conflict`); nothing
+      is restored then. `id` is an entry's id from list_trash.
+    method: POST
+    path: /flex-objects/{type}/trash/{id}/restore
+    input:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        id: { type: string, description: "Trash entry id, as returned by list_trash" }
+        scope: { type: string, enum: [batch, entry], default: batch, description: "batch restores everything deleted in the same action; entry restores only this object" }
 
   - name: list_media
     title: List a Flex object's media

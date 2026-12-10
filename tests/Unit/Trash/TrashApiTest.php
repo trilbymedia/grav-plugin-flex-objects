@@ -66,12 +66,17 @@ class TrashApiTest extends TrashTestCase
         self::assertSame('tester', $hobbit['deleted_by']);
         self::assertSame(['type' => 'books', 'key' => 'hobbit', 'label' => 'The Hobbit'], $hobbit['batch_root']);
         self::assertSame(2, $body['meta']['pagination']['total']);
-        self::assertSame(['enabled' => true, 'days' => 30], $body['meta']['trash']);
+        self::assertSame(['enabled' => true, 'days' => 30, 'count' => 2], $body['meta']['trash']);
 
         $reviews = $this->json($this->call('trashList', ['type' => 'reviews'], ['search' => 'long']));
         self::assertSame(['r2'], array_column($reviews['data'], 'key'));
         self::assertSame(['type' => 'books', 'key' => 'hobbit', 'label' => 'The Hobbit'], $reviews['data'][0]['batch_root']);
         self::assertSame(1, $reviews['data'][0]['depth']);
+        // The count is the whole trash of the type, not the search result, so Admin2 needs no second request.
+        $allReviews = $this->json($this->call('trashList', ['type' => 'reviews']));
+        self::assertGreaterThan(count($reviews['data']), $allReviews['meta']['trash']['count']);
+        self::assertSame($allReviews['meta']['trash']['count'], $reviews['meta']['trash']['count']);
+        self::assertSame(count($allReviews['data']), $allReviews['meta']['trash']['count']);
 
         $page = $this->json($this->call('trashList', ['type' => 'books'], ['per_page' => 1, 'page' => 2]));
         self::assertSame(['hobbit'], array_column($page['data'], 'key'));
