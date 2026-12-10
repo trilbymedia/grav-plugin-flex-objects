@@ -79,7 +79,9 @@ final class FieldAccess
     }
 
     /**
-     * Dotted names of the fields of a secret type in a blueprint schema's items (`*` stands for any list entry).
+     * Dotted data paths of the fields of a secret type in a blueprint schema's items (`*` stands for any list entry).
+     * The schema names a field inside a `list` field `connections.api_key`, while the stored data is
+     * `connections[0].api_key`, so the name is mapped to `connections.*.api_key`.
      *
      * @param array<array-key, mixed> $items
      * @return list<string>
@@ -89,11 +91,34 @@ final class FieldAccess
         $names = [];
         foreach ($items as $name => $field) {
             if (is_string($name) && $name !== '' && is_array($field) && in_array($field['type'] ?? null, self::SECRET_TYPES, true)) {
-                $names[] = $name;
+                $names[] = self::dataPath($name, $items);
             }
         }
 
         return $names;
+    }
+
+    /**
+     * The data path of a schema item: a `*` stands for the entries of every `list` field above it.
+     *
+     * @param array<array-key, mixed> $items
+     */
+    private static function dataPath(string $name, array $items): string
+    {
+        $parts = explode('.', $name);
+        $last = count($parts) - 1;
+        $path = [];
+        $prefix = '';
+        foreach ($parts as $i => $part) {
+            $path[] = $part;
+            $prefix = $prefix === '' ? $part : $prefix . '.' . $part;
+            $item = $items[$prefix] ?? null;
+            if ($i < $last && is_array($item) && ($item['type'] ?? null) === 'list' && $parts[$i + 1] !== '*') {
+                $path[] = '*';
+            }
+        }
+
+        return implode('.', $path);
     }
 
     /**
@@ -105,6 +130,8 @@ final class FieldAccess
     public static function isSecretField(string $name, array $secret): bool
     {
         foreach ($secret as $path) {
+            // A client names a field inside a list as the schema does, without the `*`.
+            $path = str_replace('.*', '', $path);
             if ($name === $path || str_starts_with($name, $path . '.') || str_starts_with($path, $name . '.')) {
                 return true;
             }

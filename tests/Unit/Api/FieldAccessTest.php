@@ -108,4 +108,39 @@ class FieldAccessTest extends TestCase
         self::assertFalse(FieldAccess::isSecretField('head', ['header.pin']));
         self::assertFalse(FieldAccess::isSecretField('header.author', ['header.pin']));
     }
+
+    #[Test]
+    public function secret_fields_inside_a_list_field_are_stripped_from_stored_rows(): void
+    {
+        $items = [
+            'connections' => ['type' => 'list'],
+            'connections.label' => ['type' => 'text'],
+            'connections.api_key' => ['type' => 'password'],
+            'connections.pin' => ['type' => '2fa_secret'],
+            'outer' => ['type' => 'list'],
+            'outer.inner' => ['type' => 'list'],
+            'outer.inner.token' => ['type' => 'password'],
+        ];
+
+        $secret = FieldAccess::secretFields($items);
+        self::assertSame(['connections.*.api_key', 'connections.*.pin', 'outer.*.inner.*.token'], $secret);
+
+        $row = [
+            'title' => 'x',
+            'connections' => [
+                ['label' => 'a', 'api_key' => 'K1', 'pin' => 'P1', 'password' => 'pw'],
+                ['label' => 'b', 'api_key' => 'K2', 'pin' => 'P2'],
+            ],
+            'outer' => [['inner' => [['token' => 'T', 'name' => 'n']]]],
+        ];
+
+        self::assertSame([
+            'title' => 'x',
+            'connections' => [['label' => 'a'], ['label' => 'b']],
+            'outer' => [['inner' => [['name' => 'n']]]],
+        ], FieldAccess::stripRow($row, $secret));
+
+        self::assertTrue(FieldAccess::isSecretField('connections', $secret));
+        self::assertFalse(FieldAccess::isSecretField('connections.label', $secret));
+    }
 }

@@ -3,7 +3,7 @@
 
 1. [](#bugfix)
     * The list API only sorts and filters on a directory's own fields, and never on password or account secret fields. A sort or filter on any other name is ignored
-    * Export leaves out password fields
+    * Export leaves out password fields, including those inside list fields
     * List filters and sorting no longer take a field that holds other fields (a `list` field or a dotted group), and filtering on a field that stores several values no longer raises a PHP warning
     * A directory without `admin.list.fields` leaves password fields out of its list, and only callers who may read get more than the object keys
     * Credential names such as `Password` or `Twofa_Secret` are recognised whatever their letter case
