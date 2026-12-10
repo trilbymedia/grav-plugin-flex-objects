@@ -52,16 +52,19 @@ class DoctorCommand extends ConsoleCommand
         $errors = 0;
         $warnings = 0;
         foreach ($results as $name => $items) {
-            if ($items === []) {
-                $io->writeln("<info>✔</info> {$name}");
-                continue;
-            }
-
-            $io->writeln("<comment>●</comment> {$name}");
+            $problems = array_filter($items, static fn (array $item): bool => $item['level'] !== 'info');
+            $io->writeln($problems === [] ? "<info>✔</info> {$name}" : "<comment>●</comment> {$name}");
             foreach ($items as $item) {
-                $isError = $item['level'] === 'error';
-                $isError ? $errors++ : $warnings++;
-                $label = $isError ? '<error> error </error>' : '<comment>warning</comment>';
+                $level = $item['level'];
+                if ($level === 'error') {
+                    $errors++;
+                    $label = '<error> error </error>';
+                } elseif ($level === 'warning') {
+                    $warnings++;
+                    $label = '<comment>warning</comment>';
+                } else {
+                    $label = '<fg=gray>   info</>';
+                }
                 $io->writeln("    {$label} {$item['message']}");
                 if (!empty($item['hint'])) {
                     $io->writeln("            <fg=gray>{$item['hint']}</>");

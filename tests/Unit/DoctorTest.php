@@ -92,13 +92,15 @@ class DoctorTest extends TestCase
     }
 
     #[Test]
-    public function a_directory_no_group_may_use_gets_one_warning(): void
+    public function a_directory_no_group_may_use_gets_one_uncounted_info_note(): void
     {
         $directory = $this->directory(['admin.permissions' => ['admin.books' => [], 'api.books' => []]]);
 
         $items = $this->doctor->checkDirectory($directory);
         self::assertCount(1, $items);
+        self::assertSame('info', $items[0]['level']);
         self::assertStringContainsString('`admin.books`, `api.books`', $items[0]['message']);
+        self::assertSame(['errors' => 0, 'warnings' => 0], Doctor::counts($items));
 
         $this->groups = ['editors' => ['access' => ['api' => ['books' => ['list' => true]]]]];
         self::assertSame([], $this->doctor->checkDirectory($directory));

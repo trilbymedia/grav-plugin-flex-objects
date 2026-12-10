@@ -19,8 +19,9 @@ use function is_string;
 /**
  * Lints Flex directories: finds the mistakes that otherwise fail silently or with a vague error.
  *
- * Every finding is `['level' => 'error'|'warning', 'message' => string, 'hint' => string]`. Errors stop a
- * directory from working; warnings point at something that works but probably isn't what was meant.
+ * Every finding is `['level' => 'error'|'warning'|'info', 'message' => string, 'hint' => string]`. Errors stop a
+ * directory from working; warnings point at something that works but probably isn't what was meant; info notes
+ * are normal on many sites (a single super admin, for one) and are not counted.
  */
 class Doctor
 {
@@ -165,7 +166,7 @@ class Doctor
             $granted = array_filter($prefixes, fn (string $prefix): bool => $this->isGrantedToAnyGroup($prefix));
             if ($granted === []) {
                 $names = '`' . implode('`, `', $prefixes) . '`';
-                $items[] = $this->warning(
+                $items[] = $this->info(
                     "No user group is granted {$names}, so only super admins can use this directory.",
                     "Grant `{$prefixes[0]}.list` (and the other actions you need) to a group in Admin2."
                 );
@@ -190,9 +191,10 @@ class Doctor
     {
         $counts = ['errors' => 0, 'warnings' => 0];
         foreach ($items as $item) {
-            if (($item['level'] ?? '') === 'error') {
+            $level = $item['level'] ?? '';
+            if ($level === 'error') {
                 $counts['errors']++;
-            } else {
+            } elseif ($level === 'warning') {
                 $counts['warnings']++;
             }
         }
@@ -316,5 +318,13 @@ class Doctor
     private function warning(string $message, string $hint): array
     {
         return ['level' => 'warning', 'message' => $message, 'hint' => $hint];
+    }
+
+    /**
+     * @return array{level: string, message: string, hint: string}
+     */
+    private function info(string $message, string $hint): array
+    {
+        return ['level' => 'info', 'message' => $message, 'hint' => $hint];
     }
 }
