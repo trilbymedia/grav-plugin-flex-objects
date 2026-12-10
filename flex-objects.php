@@ -930,13 +930,27 @@ class FlexObjectsPlugin extends Plugin
      */
     protected static function admin2HasRelationPicker(): bool
     {
-        $plugin = \Grav\Common\Plugins::getPlugin('admin2');
-        if (!$plugin) {
-            return false;
-        }
-        $version = (string) $plugin->getBlueprint()->get('version');
+        $version = static::admin2Version();
 
-        return $version !== '' && version_compare($version, static::MIN_ADMIN2_VERSION, '>=');
+        return $version !== null && $version !== '' && version_compare($version, static::MIN_ADMIN2_VERSION, '>=');
+    }
+
+    /**
+     * The version of Admin2 when it is installed and enabled, otherwise null.
+     */
+    protected static function admin2Version(): ?string
+    {
+        try {
+            if (!Grav::instance()['config']->get('plugins.admin2.enabled')) {
+                return null;
+            }
+            $plugin = \Grav\Common\Plugins::getPlugin('admin2');
+
+            return $plugin ? (string) $plugin->getBlueprint()->get('version') : null;
+        } catch (\Throwable) {
+            // A broken Admin2 install keeps the plain select rather than failing the blueprint request.
+            return null;
+        }
     }
 
     /**

@@ -92,22 +92,28 @@ class DoctorStorageTest extends TestCase
         $blueprint = ['title' => 'Books', 'storage' => 'database', 'form' => ['fields' => ['title' => ['type' => 'text']]]];
         // The bare Grav has no `user-data://` stream for the fallback path; a site has one.
         set_error_handler(static fn (int $no, string $message): bool => str_contains($message, 'Unable to find the wrapper "user-data"'), E_WARNING);
+        try {
+            // Core falls back to the default file storage for the short form and the site config alike; the doctor
+            // names the type it asked for and what to fix.
+            foreach ([[$blueprint, []], [['title' => 'Books', 'form' => $blueprint['form']], ['data' => ['storage' => 'database']]]] as [$source, $site]) {
+                $items = $this->doctor->checkBlueprintArray('books', $source, $this->dir . '/books.yaml', $site);
+                self::assertSame('error', $items[0]['level']);
+                self::assertSame('books asks for storage type `database`, which is not registered, so it uses the default file storage `user-data://flex-objects/books.json`.', $items[0]['message']);
+                self::assertStringContainsString('flex-objects plugin 2.0 is enabled', $items[0]['hint']);
+            }
 
-        // Core falls back to the default file storage for the short form and the site config alike; the doctor
-        // names the type it asked for and what to fix.
-        foreach ([[$blueprint, []], [['title' => 'Books', 'form' => $blueprint['form']], ['data' => ['storage' => 'database']]]] as [$source, $site]) {
-            $items = $this->doctor->checkBlueprintArray('books', $source, $this->dir . '/books.yaml', $site);
+            $items = $this->doctor->checkBlueprintArray('books', ['storage' => 'databse'] + $blueprint, $this->dir . '/books.yaml');
             self::assertSame('error', $items[0]['level']);
-            self::assertSame('books asks for storage type `database`, which is not registered, so it uses the default file storage `user-data://flex-objects/books.json`.', $items[0]['message']);
-            self::assertStringContainsString('flex-objects plugin 2.0 is enabled', $items[0]['hint']);
+            self::assertStringContainsString('storage type `databse`', $items[0]['message']);
+            self::assertStringContainsString('Fix the name', $items[0]['hint']);
+
+            // An empty type is reported too.
+            $items = $this->doctor->checkBlueprintArray('books', ['storage' => ['type' => '']] + $blueprint, $this->dir . '/books.yaml');
+            self::assertSame('error', $items[0]['level']);
+            self::assertStringContainsString('storage type `""`', $items[0]['message']);
+        } finally {
+            restore_error_handler();
         }
-
-        $items = $this->doctor->checkBlueprintArray('books', ['storage' => 'databse'] + $blueprint, $this->dir . '/books.yaml');
-        self::assertSame('error', $items[0]['level']);
-        self::assertStringContainsString('storage type `databse`', $items[0]['message']);
-        self::assertStringContainsString('Fix the name', $items[0]['hint']);
-
-        restore_error_handler();
 
         $this->setRegistry(['database' => DatabaseStorage::class]);
         self::assertSame([], $this->problems($this->doctor->checkBlueprintArray('books', $blueprint, $this->dir . '/books.yaml')));

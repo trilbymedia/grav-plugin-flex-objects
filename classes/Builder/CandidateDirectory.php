@@ -42,6 +42,13 @@ final class CandidateDirectory extends FlexDirectory
     }
 
     /**
+     * Nothing is saved or live yet: the builder shows the fallback through the doctor instead of the site log.
+     */
+    protected function logUnknownStorage(string $name): void
+    {
+    }
+
+    /**
      * @param string|null $name
      * @return array
      */
