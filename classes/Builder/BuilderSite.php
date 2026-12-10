@@ -252,7 +252,13 @@ class BuilderSite
     private function resolve(string $url): ?string
     {
         $locator = $this->locator();
-        $path = $locator->isStream($url) ? $locator->findResource($url, true) : $url;
+        if ($locator->isStream($url)) {
+            // The locator remembers lookups, including misses, and the builder may have just written this file.
+            $locator->clearCache($url);
+            $path = $locator->findResource($url, true);
+        } else {
+            $path = $url;
+        }
 
         return is_string($path) && $path !== '' && is_file($path) ? $path : null;
     }
