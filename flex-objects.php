@@ -736,6 +736,8 @@ class FlexObjectsPlugin extends Plugin
         $routes->get('/flex-objects/blueprints', [$controller, 'blueprints']);
         // Directory listing
         $routes->get('/flex-objects', [$controller, 'directories']);
+        // Collection builder (super admins), before the parameterized routes below.
+        \Grav\Plugin\FlexObjects\Api\BuilderController::registerRoutes($routes);
 
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);
