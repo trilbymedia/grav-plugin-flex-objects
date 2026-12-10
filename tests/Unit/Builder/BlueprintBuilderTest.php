@@ -498,7 +498,7 @@ YAML, $written);
         $this->site->directories['contacts'] = ['url' => 'blueprints://flex-objects/contacts.yaml', 'path' => $this->root . '/plugin/contacts.yaml', 'enabled' => false, 'managed' => true];
         self::assertSame('flex_builder_exists', $this->refusal(fn () => $this->builder->create(['type' => 'contacts'] + $this->newModel(), false))->getErrorCode());
 
-        foreach (['../evil', 'Books', 'a', str_repeat('a', 49), '9lives', 'with_underscore'] as $type) {
+        foreach (['../evil', 'Books', 'a', str_repeat('a', 49), '9lives', 'with_underscore', 'builder', 'trash', 'config'] as $type) {
             $e = $this->refusal(fn () => $this->builder->create(['type' => $type] + $this->newModel(), false));
             self::assertSame(422, $e->getStatus(), $type);
             self::assertSame('type', $e->getExtra()['doctor'][0]['code']);
@@ -576,6 +576,17 @@ YAML, $written);
     /**
      * @return array<string, mixed>
      */
+    #[Test]
+    public function a_toggle_is_written_with_bool_validation(): void
+    {
+        $model = $this->newModel();
+        $model['fields'][] = ['name' => 'published', 'type' => 'toggle', 'label' => 'Published', 'list' => 'column'];
+        $this->builder->create(self::json($model), false);
+
+        $written = (string) file_get_contents($this->folder . '/books.yaml');
+        self::assertStringContainsString("    published:\n      type: toggle\n      label: Published\n      validate:\n        type: bool\n", $written);
+    }
+
     private function newModel(): array
     {
         return [

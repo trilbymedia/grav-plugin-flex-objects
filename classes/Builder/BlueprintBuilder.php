@@ -53,6 +53,7 @@ final class BlueprintBuilder
             'type_pattern' => trim(BuilderModel::NEW_TYPE_PATTERN, '/'),
             'name_pattern' => trim(BuilderModel::NAME_PATTERN, '/'),
             'reserved_names' => BuilderModel::RESERVED_NAMES,
+            'reserved_types' => BuilderModel::RESERVED_TYPES,
             'defaults' => self::newModel(),
         ];
     }
@@ -183,6 +184,12 @@ final class BlueprintBuilder
         if (!preg_match(BuilderModel::NEW_TYPE_PATTERN, $type)) {
             throw new BuilderException(422, 'flex_builder_invalid', 'The type must start with a letter and use 2 to 48 lower case letters, numbers and dashes.', [
                 'doctor' => [self::problem('type', 'The type must start with a letter and use 2 to 48 lower case letters, numbers and dashes.')],
+                'warnings' => [],
+            ]);
+        }
+        if (in_array($type, BuilderModel::RESERVED_TYPES, true)) {
+            throw new BuilderException(422, 'flex_builder_invalid', "`{$type}` is a reserved name; choose another type.", [
+                'doctor' => [self::problem('type', "`{$type}` is a reserved name; choose another type.")],
                 'warnings' => [],
             ]);
         }

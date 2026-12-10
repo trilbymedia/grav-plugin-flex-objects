@@ -30,6 +30,9 @@ final class BuilderModel
     /** Flex types a new collection may use. */
     public const NEW_TYPE_PATTERN = '/^[a-z][a-z0-9-]{1,47}$/';
 
+    /** Type names a new collection can't take: the API and Admin2 use them as fixed route segments. */
+    public const RESERVED_TYPES = ['blueprints', 'builder', 'config', 'drafts', 'new', 'trash'];
+
     /** Field names a new field may use. */
     public const NAME_PATTERN = '/^[a-z_][a-z0-9_]{0,63}$/';
 
@@ -839,6 +842,10 @@ final class BuilderModel
             }
             if ($type === 'selectize' && !isset($validate['type'])) {
                 $validate['type'] = 'commalist';
+            }
+            // A toggle stores a real boolean, not the strings "0" and "1" the form posts.
+            if ($type === 'toggle' && !isset($validate['type'])) {
+                $validate['type'] = 'bool';
             }
             $own['validate'] = $validate !== [] ? $validate : null;
         }
