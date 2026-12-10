@@ -747,6 +747,9 @@ class FlexObjectsPlugin extends Plugin
         $routes->patch('/flex-objects/{type}/{key}', [$controller, 'update']);
         $routes->delete('/flex-objects/{type}/{key}', [$controller, 'delete']);
 
+        // Relations: the objects one relation of an object leads to, either direction.
+        $routes->get('/flex-objects/{type}/{key}/related/{name}', [$controller, 'related']);
+
         // Object media — stored alongside the object file in folder-based
         // directories (e.g. user-data://flex-objects/contacts/{id}).
         $routes->get('/flex-objects/{type}/{key}/media', [$controller, 'mediaList']);

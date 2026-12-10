@@ -8,6 +8,7 @@ use Grav\Common\Page\Media;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexIndex;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Plugin\Api\Controllers\AbstractApiController;
@@ -682,6 +683,20 @@ class FlexApiController extends AbstractApiController
         $directory = $this->resolveDirectory($type);
         $this->requireFlexPermission($request, $directory, 'list');
 
+        return $this->listResponse($directory, $request);
+    }
+
+    /**
+     * A page of a directory's list for the caller, as GET /flex-objects/{type} returns it. `$scope` narrows the list
+     * before the request's own parameters apply (see {@see viewCollection()}); the related list uses it.
+     *
+     * @param array{keys?: list<string>, filter?: array<string, string>, keep_order?: bool} $scope
+     * @param array<string, mixed> $extraMeta
+     */
+    private function listResponse(FlexDirectory $directory, ServerRequestInterface $request, array $scope = [], array $extraMeta = [], ?string $path = null): ResponseInterface
+    {
+        $type = $directory->getFlexType();
+
         // Per-directory list defaults (admin.list.options). Explicit client
         // query params always win; these only fill the gaps so non-Admin2 API
         // consumers get the same initial page size and ordering Admin2 shows.
@@ -692,7 +707,7 @@ class FlexApiController extends AbstractApiController
 
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
         $access = $this->fieldInfo($directory, $request)['access'];
-        $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead);
+        $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead, $scope);
 
         $total = $collection->count();
 
@@ -721,7 +736,8 @@ class FlexApiController extends AbstractApiController
             total: $total,
             page: $pagination['page'],
             perPage: $pagination['per_page'],
-            baseUrl: $this->getApiBaseUrl() . '/flex-objects/' . $type,
+            baseUrl: $this->getApiBaseUrl() . '/flex-objects/' . ($path ?? $type),
+            extraMeta: $extraMeta,
         );
     }
 
@@ -769,10 +785,19 @@ class FlexApiController extends AbstractApiController
      * The collection a list view shows: `keys`, `filters[...]`, `search`, `sort` and `order` applied the same way
      * for the list and the export, with the directory's default ordering when the request names none.
      *
+     * Filters on index fields run on the index entries first (no object is loaded), then the other filters and the
+     * search on what is left. A sort by an index field also reads the index while nothing else has loaded the
+     * objects, so a list with index-backed filters and sort loads only the page it returns.
+     *
+     * `$scope` comes from the server, never the query: `keys` replaces the request's keys (an empty list is an empty
+     * list), `filter` adds exact matches the request can not override, and `keep_order` keeps the order of the keys
+     * unless the request sorts.
+     *
      * @param array<string, mixed> $query
      * @param bool $mayRead The caller has `read`; without it filters and sort are limited to the list columns.
+     * @param array{keys?: list<string>, filter?: array<string, string>, keep_order?: bool} $scope
      */
-    private function viewCollection(FlexDirectory $directory, array $query, FieldAccess $access, bool $mayRead): FlexCollectionInterface
+    private function viewCollection(FlexDirectory $directory, array $query, FieldAccess $access, bool $mayRead, array $scope = []): FlexCollectionInterface
     {
         $listOptions = $directory->getConfig('admin.list.options') ?? [];
 
@@ -785,9 +810,14 @@ class FlexApiController extends AbstractApiController
         if (!is_string($sortField) || $sortField === '' || !$access->canSort($sortField, $mayRead)) {
             $sortField = null;
         }
+        // A multiple relation holds a list of keys, which has no order of its own.
+        if ($sortField !== null && ($this->relationFields($directory)[$sortField] ?? null)?->multiple) {
+            $sortField = null;
+        }
         $sortOrder = strtolower(is_string($query['order'] ?? null) ? $query['order'] : '');
         $byValue = $sortField !== null && !in_array($sortField, FieldAccess::SORT_PROPERTIES, true);
-        if ($sortField === null && !empty($listOptions['order']['by']) && !$access->isBlocked((string) $listOptions['order']['by'])) {
+        $keepOrder = !empty($scope['keep_order']) && $sortField === null;
+        if ($sortField === null && !$keepOrder && !empty($listOptions['order']['by']) && !$access->isBlocked((string) $listOptions['order']['by'])) {
             $sortField = (string) $listOptions['order']['by'];
             $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
         }
@@ -795,10 +825,20 @@ class FlexApiController extends AbstractApiController
             $sortOrder = 'asc';
         }
 
-        $keys = $this->parseKeys($query['keys'] ?? null);
+        $keys = array_key_exists('keys', $scope) ? $scope['keys'] : $this->parseKeys($query['keys'] ?? null);
         $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
 
         $filters = $this->knownFilters($access, ListFilters::parse($query['filters'] ?? []), $mayRead);
+        foreach ($scope['filter'] ?? [] as $field => $value) {
+            $filters[$field] = ['eq' => $value];
+        }
+
+        $indexed = $this->indexedFields($directory, $collection);
+        $byIndex = array_intersect_key($filters, array_flip($indexed));
+        if ($byIndex) {
+            $collection = $this->filterIndex($collection, $byIndex, $access);
+            $filters = array_diff_key($filters, $byIndex);
+        }
         if ($filters) {
             $collection = $this->applyFilters($collection, $filters, $access);
         }
@@ -814,7 +854,7 @@ class FlexApiController extends AbstractApiController
         // A field the caller chose is sorted by the value filters see, an array counting as empty; the directory's
         // own order and the storage properties sort as the collection does.
         if ($byValue) {
-            $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder);
+            $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder, $collection instanceof FlexIndex && in_array($sortField, $indexed, true));
         } elseif (is_string($sortField) && $sortField !== '') {
             $collection = $collection->sort([$sortField => $sortOrder]);
         }
@@ -844,16 +884,71 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
+     * Index fields the entries of an index carry, so filters and sorting on them can read the index. None when the
+     * list is no longer an index (a site filter loaded it) or the storage keeps no index fields.
+     *
+     * @return list<string>
+     */
+    private function indexedFields(FlexDirectory $directory, FlexCollectionInterface $collection): array
+    {
+        if (!$collection instanceof FlexIndex || !method_exists($directory, 'getIndexFields')) {
+            return [];
+        }
+
+        $entries = $collection->getIndexMap();
+        $first = reset($entries);
+        if (!is_array($first)) {
+            return $first === false ? $directory->getIndexFields() : [];
+        }
+
+        return array_values(array_filter($directory->getIndexFields(), static fn (string $field): bool => array_key_exists($field, $first)));
+    }
+
+    /**
+     * Filter an index on the values of its index fields, with the same rule as {@see applyFilters()}: no object is
+     * loaded.
+     *
+     * @param array<string, array<string, mixed>> $filters
+     */
+    private function filterIndex(FlexIndex $index, array $filters, FieldAccess $access): FlexIndex
+    {
+        $maps = [];
+        foreach (array_keys($filters) as $field) {
+            $maps[$field] = $index->getIndexMap((string) $field);
+        }
+
+        $keys = [];
+        foreach (array_keys(reset($maps) ?: []) as $key) {
+            foreach ($filters as $field => $conditions) {
+                $value = $access->columnValue((string) $field, $maps[$field][$key] ?? null);
+                if (!ListFilters::matches($value, $conditions, $access->kind((string) $field) === 'boolean')) {
+                    continue 2;
+                }
+            }
+            $keys[] = (string) $key;
+        }
+
+        return $index->select($keys);
+    }
+
+    /**
      * Sort by a field's value the way the collection sorts (ObjectExpressionVisitor::sortByField(): strings in natural
      * case-insensitive order, other values with `>`), made total so pages never overlap: an array, or an object that
      * is not Stringable, counts as null, nulls come first (last in descending order), numbers and booleans come
-     * before strings, and equal values keep the order of their keys.
+     * before strings, and equal values keep the order of their keys. `$fromIndex` reads the values from the index
+     * entries of an index field instead of the objects.
      */
-    private function sortByValue(FlexCollectionInterface $collection, string $field, string $order): FlexCollectionInterface
+    private function sortByValue(FlexCollectionInterface $collection, string $field, string $order, bool $fromIndex = false): FlexCollectionInterface
     {
         $values = [];
-        foreach ($collection as $key => $object) {
-            $values[(string) $key] = self::sortValue($this->getObjectValue($object, $field));
+        if ($fromIndex && $collection instanceof FlexIndex) {
+            foreach ($collection->getIndexMap($field) as $key => $value) {
+                $values[(string) $key] = self::sortValue($value);
+            }
+        } else {
+            foreach ($collection as $key => $object) {
+                $values[(string) $key] = self::sortValue($this->getObjectValue($object, $field));
+            }
         }
 
         $direction = $order === 'desc' ? -1 : 1;

@@ -8,6 +8,8 @@ use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Plugin\Api\Exceptions\ForbiddenException;
+use Grav\Plugin\Api\Exceptions\NotFoundException;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use function array_slice;
 use function in_array;
@@ -360,6 +362,64 @@ trait ServesRelations
         }
 
         return ['forward' => $forward, 'inverse' => $inverse];
+    }
+
+    /**
+     * GET /flex-objects/{type}/{key}/related/{name}: the objects a relation of the object leads to, as rows of their
+     * own directory's list (its columns, `__label`, `__related`, `__media`), with the same `page`, `per_page`, `sort`,
+     * `order`, `search`, `filters[...]`, `fields` and `include` as that list, plus `meta.related`.
+     *
+     * - Forward (`name` is a relation field of `{type}`): the targets in stored order unless sorted, missing keys
+     *   left out. The caller has to see the field (`read`, or `list` when it is a list column) and list the target.
+     * - Inverse (`name` is an inverse name on `{type}`): the source objects whose field holds `{key}`. The caller has
+     *   to list the source and filter it by that field.
+     *
+     * A caller who may not list `{type}` gets a 404, so the route tells nothing about which keys exist.
+     */
+    public function related(ServerRequestInterface $request): ResponseInterface
+    {
+        $type = (string) $this->getRouteParam($request, 'type');
+        $directory = $this->resolveDirectory($type);
+        $key = (string) $this->getRouteParam($request, 'key');
+        if (!$this->mayList($directory, $request)) {
+            throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
+        }
+        $object = $this->resolveObject($directory, $request);
+        $name = (string) $this->getRouteParam($request, 'name');
+        $path = $type . '/' . rawurlencode($key) . '/related/' . rawurlencode($name);
+
+        $access = $this->fieldInfo($directory, $request)['access'];
+        $mayRead = $this->hasFlexPermission($request, $directory, 'read');
+        $mayUse = static fn (string $field): bool => !$access->isBlocked($field) && ($mayRead || $access->isListColumn($field));
+
+        $forward = $this->relationFields($directory)[$name] ?? null;
+        if ($forward !== null && $mayUse($name)) {
+            $target = $this->targetDirectory($forward);
+            if ($target === null) {
+                throw new NotFoundException("Flex directory '{$forward->targetType}' not found or not enabled.");
+            }
+            $this->requireFlexPermission($request, $target, 'list');
+            $keys = FlexRelation::keysFromValue($this->getObjectValue($object, $name), $forward->multiple);
+
+            return $this->listResponse($target, $request, ['keys' => $keys, 'keep_order' => true], [
+                'related' => ['name' => $name, 'direction' => 'forward', 'type' => $target->getFlexType(), 'field' => $forward->field, 'multiple' => $forward->multiple],
+            ], $path);
+        }
+
+        $inverse = $this->getFlex()->getInverseRelations($type);
+        $relation = $inverse[$name] ?? null;
+        $source = $relation !== null ? $this->getFlex()->getDirectory($relation->sourceType) : null;
+        if ($relation !== null && $source !== null && $source->isEnabled()) {
+            $this->requireFlexPermission($request, $source, 'list');
+            if ($this->mayFilterRelation($source, $relation, $request)) {
+                return $this->listResponse($source, $request, ['filter' => [$relation->field => (string) $object->getKey()]], [
+                    'related' => ['name' => $name, 'direction' => 'inverse', 'type' => $source->getFlexType(), 'field' => $relation->field, 'multiple' => $relation->multiple],
+                ], $path);
+            }
+        }
+
+        $names = [...array_filter(array_keys($this->relationFields($directory)), $mayUse), ...array_keys($inverse)];
+        throw new NotFoundException(sprintf("'%s' has no relation '%s'. Relations: %s.", $type, $name, $names !== [] ? implode(', ', $names) : 'none'));
     }
 
     /**
