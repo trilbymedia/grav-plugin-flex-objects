@@ -51,3 +51,101 @@ form:
       ignore_empty: true
       validate:
         type: array
+    database_section:
+      type: section
+      title: PLUGIN_FLEX_OBJECTS.DATABASE.SECTION
+      underline: true
+    database.type:
+      type: select
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.TYPE
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.TYPE_HELP
+      default: sqlite
+      options:
+        sqlite: 'SQLite (zero-config default)'
+        mysql: 'MySQL / MariaDB'
+        pgsql: 'PostgreSQL'
+    database.prefix:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PREFIX
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.PREFIX_HELP
+      default: 'flex_'
+    database.auto_migrate:
+      type: select
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.AUTO_MIGRATE
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.AUTO_MIGRATE_HELP
+      default: sqlite
+      options:
+        sqlite: 'SQLite only (servers use bin/plugin flex-objects db migrate)'
+        auto: 'Any engine, on the first request'
+        manual: 'Never, only bin/plugin flex-objects db migrate'
+    database.connection:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.CONNECTION
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.CONNECTION_HELP
+    database.persistent:
+      type: toggle
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PERSISTENT
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.PERSISTENT_HELP
+      highlight: 0
+      default: 0
+      options:
+        1: PLUGIN_ADMIN.ENABLED
+        0: PLUGIN_ADMIN.DISABLED
+      validate:
+        type: bool
+    database.sqlite.path:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.SQLITE_PATH
+      help: PLUGIN_FLEX_OBJECTS.DATABASE.SQLITE_PATH_HELP
+      default: 'user-data://flex-objects/flex.sqlite'
+    database.mysql.host:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.HOST
+      default: localhost
+    database.mysql.port:
+      type: number
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PORT
+      default: 3306
+      validate:
+        type: int
+        min: 1
+    database.mysql.dbname:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.NAME
+    database.mysql.username:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.USERNAME
+    database.mysql.password:
+      type: password
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PASSWORD
+    database.pgsql.host:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.HOST
+      default: localhost
+    database.pgsql.port:
+      type: number
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PORT
+      default: 5432
+      validate:
+        type: int
+        min: 1
+    database.pgsql.dbname:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.NAME
+    database.pgsql.username:
+      type: text
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.USERNAME
+    database.pgsql.password:
+      type: password
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.PASSWORD
+    database.pgsql.sslmode:
+      type: select
+      label: PLUGIN_FLEX_OBJECTS.DATABASE.SSLMODE
+      default: prefer
+      options:
+        disable: disable
+        allow: allow
+        prefer: prefer
+        require: require
+        verify-ca: verify-ca
+        verify-full: verify-full

@@ -10,6 +10,7 @@ use Grav\Common\Utils;
 use Grav\Common\Yaml;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Throwable;
 use function in_array;
@@ -110,7 +111,8 @@ class Doctor
     public function checkDirectory(FlexDirectory $directory): array
     {
         $url = $directory->getBlueprintFile();
-        $items = $this->checkBlueprintFile($url);
+        // A builder candidate has no file yet: its blueprint is the array it was built from.
+        $items = $directory instanceof CandidateDirectory ? [] : $this->checkBlueprintFile($url);
         if ($items !== []) {
             return $items;
         }
@@ -177,6 +179,24 @@ class Doctor
         }
 
         return $items;
+    }
+
+    /**
+     * Lint a blueprint that isn't written yet, given as the array its YAML parses to. The collection builder runs
+     * this on what it is about to save; the core normaliser runs first, so its errors come back as findings too.
+     *
+     * @param array<string, mixed> $blueprint
+     * @param string $file Where the blueprint would be written, for the messages.
+     * @param array<string, mixed> $siteConfig The site's `user/config/flex/<type>.yaml` settings.
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    public function checkBlueprintArray(string $type, array $blueprint, string $file, array $siteConfig = []): array
+    {
+        if ($blueprint === [] || array_is_list($blueprint)) {
+            return [$this->error("Blueprint {$file} is empty or not a YAML map.", 'A Flex blueprint needs at least a `title` and `form.fields`.')];
+        }
+
+        return $this->checkDirectory(new CandidateDirectory($type, $file, $blueprint, $siteConfig));
     }
 
     private function usesGenericObject(FlexDirectory $directory): bool

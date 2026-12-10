@@ -23,6 +23,7 @@ use Grav\Framework\Route\Route;
 use Grav\Plugin\Api\PermissionResolver;
 use Grav\Plugin\FlexObjects\Api\DirectoryPermission;
 use Grav\Plugin\FlexObjects\Controllers\ObjectController;
+use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\FlexFormAuthorizer;
 use Grav\Plugin\FlexObjects\FlexFormFactory;
 use Grav\Plugin\Form\Forms;
@@ -164,6 +165,10 @@ class FlexObjectsPlugin extends Plugin
 
             return $flexObjects;
         };
+
+        // The database for database storage directories. A lazy service: the connection only
+        // opens when a database directory is first used, so other sites never touch it.
+        $this->grav['flex_db'] = static fn (Grav $grav): FlexDb => FlexDb::fromGrav($grav);
 
         // `onPluginsInitialized` is never fired in CLI, so subscribe here instead. CLI
         // commands that initialize themes need the same late re-registration as web
@@ -731,6 +736,8 @@ class FlexObjectsPlugin extends Plugin
         $routes->get('/flex-objects/blueprints', [$controller, 'blueprints']);
         // Directory listing
         $routes->get('/flex-objects', [$controller, 'directories']);
+        // Collection builder (super admins), before the parameterized routes below.
+        \Grav\Plugin\FlexObjects\Api\BuilderController::registerRoutes($routes);
 
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);

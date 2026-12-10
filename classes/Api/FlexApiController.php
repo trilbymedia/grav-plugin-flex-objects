@@ -239,7 +239,17 @@ class FlexApiController extends AbstractApiController
             }
         }
 
-        return ApiResponse::create($result);
+        // Collection builder: offered to super admins who may also save the plugin config.
+        $features = [];
+        if ($isSuper && $this->mayWritePluginConfig($request)) {
+            $features[] = 'builder';
+            $builder = new \Grav\Plugin\FlexObjects\Builder\BlueprintBuilder(new \Grav\Plugin\FlexObjects\Builder\BuilderSite($this->grav));
+            foreach ($result as $i => $item) {
+                $result[$i]['builder'] = $builder->status((string) $item['type']);
+            }
+        }
+
+        return ApiResponse::create($result, 200, [], ['features' => $features]);
     }
 
     /**

@@ -112,6 +112,32 @@ class DoctorTest extends TestCase
         self::assertSame([], $this->doctor->checkDirectory($this->directory(['admin.permissions' => ['admin.users' => []]], 'user-accounts')));
     }
 
+    #[Test]
+    public function a_blueprint_array_is_checked_without_a_file(): void
+    {
+        $file = $this->dir . '/books.yaml';
+
+        self::assertStringContainsString('is empty or not a YAML map', $this->doctor->checkBlueprintArray('books', [], $file)[0]['message']);
+
+        // The core normaliser runs first: a relation without `to` is an error naming the type and the file.
+        $items = $this->doctor->checkBlueprintArray('books', ['title' => 'Books', 'form' => ['fields' => ['author' => ['type' => 'relation']]]], $file);
+        self::assertSame('error', $items[0]['level']);
+        self::assertStringContainsString('fails to load', $items[0]['message']);
+        self::assertStringContainsString('needs `to`', $items[0]['message']);
+        self::assertFileDoesNotExist($file);
+
+        // A sound blueprint, with the site's own settings merged in as Grav merges them.
+        $grav = $this->createMock(Grav::class);
+        $grav->method('offsetGet')->willReturnCallback(static fn ($key) => $key === 'plugins' ? (object) ['formFieldTypes' => []] : null);
+        (new \ReflectionProperty(Grav::class, 'instance'))->setValue(null, $grav);
+        $blueprint = ['title' => 'Books', 'form' => ['fields' => ['title' => ['type' => 'text', 'list' => 'link']]]];
+        $site = ['data' => ['storage' => $this->dir . '/data/books.json']];
+
+        self::assertSame([], array_filter($this->doctor->checkBlueprintArray('books', $blueprint, $file, $site), static fn (array $i) => $i['level'] !== 'info'));
+        $items = $this->doctor->checkBlueprintArray('books', $blueprint, $file, $site + ['admin' => ['list' => ['fields' => ['ghost' => []]]]]);
+        self::assertContains('List column `ghost` is not a field of the blueprint.', array_column($items, 'message'));
+    }
+
     /**
      * @param array<string, mixed> $config
      */

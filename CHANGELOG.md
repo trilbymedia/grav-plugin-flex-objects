@@ -24,6 +24,12 @@
     * Filters and sorting on relation fields and `index: true` fields read the directory index, so only the page of objects is loaded, and `filters[field][in]=a,b` matches any of several keys
     * The doctor checks relations: unknown or disabled targets, relations inside lists, reverse names that clash, cascades that would delete accounts, `nullify` on required fields, fields that can't be indexed, delete loops between directories and keys of objects that no longer exist
     * New `flex_list_related` and `flex_get_references` MCP tools, and `include` on `flex_get_object` and `flex_list_objects`
+    * A `database:` plugin setting (with its own Database section) for the one database behind database storage: SQLite by default, MySQL, MariaDB or PostgreSQL, a table prefix so two sites can share a database, and an optional named connection of the Database plugin. Nothing connects until a directory uses it
+    * The plugin creates its own tables (`flex_objects`, `flex_values`) on SQLite by itself and on server databases with `bin/plugin flex-objects db migrate`; `db status` shows the engine, the target without credentials and pending steps
+    * Collection builder API for super admins: `GET /flex-objects/builder/palette`, `GET` and `PUT /flex-objects/{type}/builder`, `POST /flex-objects/builder/preview` and `POST /flex-objects/builder`. It edits and creates short-form blueprints in `user/blueprints/flex-objects/` only, keeps fields and settings it can't edit exactly as they were, checks every change with the doctor before writing, refuses a file changed since it was loaded, and keeps the last 20 versions of each blueprint in `user/data/flex-objects/.blueprint-backups/`
+    * New collections from the builder keep deleted objects in the trash for 30 days by default, and can be enabled in the same request
+    * The directories overview lists `builder` in `meta.features` and each directory's `builder` status (editable, or why not) when the caller may use the builder
+    * The doctor can check a blueprint before it is written to disk
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
@@ -36,6 +42,7 @@
     * Changing a relation field needs `list` on the directory it points at, and a key that doesn't exist there is a validation error naming the field
     * The user groups metadata offers the `members` relation from accounts, so a group's page can list its members
     * README: a "Relations" section built around books and authors
+    * Needs Grav 2.2.43 or later and PHP 8.3 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
     * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
