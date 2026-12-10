@@ -301,23 +301,22 @@ class TrashRestoreTest extends TrashTestCase
         $this->seed();
         $this->delete('authors', 'tolkien');
         $entry = $this->entryOf('authors', 'tolkien');
+        // The order the batch saves them in: the refused lotr first, so hobbit is one the batch never reached.
+        self::assertSame(['hobbit', 'lotr'], array_column($entry['nullified'], 'key'));
+        $entry['nullified'] = array_reverse($entry['nullified']);
+        $this->trash->store()->update($entry);
 
-        $events = \Grav\Common\Grav::instance()['events'];
         $stop = static function (\RocketTheme\Toolbox\Event\Event $e): void {
             if ($e['object']->getFlexType() === 'books' && $e['object']->getKey() === 'lotr') {
                 throw new \RuntimeException('locked');
             }
         };
-        $events->addListener('onFlexObjectBeforeSave', $stop, 100);
-        try {
-            $result = $this->trash->restore('authors', $entry['id']);
-        } finally {
-            $events->removeListener('onFlexObjectBeforeSave', $stop);
-        }
+        [$result, $seen] = $this->restoreWatching('authors', $entry['id'], ['onFlexObjectBeforeSave' => $stop]);
 
         self::assertSame([['type' => 'authors', 'key' => 'tolkien']], $result['restored']);
         self::assertSame([['type' => 'books', 'key' => 'hobbit', 'relation' => 'author']], $result['relinked']);
         self::assertSame(['books', 'lotr', 'relink', 'author'], [$result['failed'][0]['type'], $result['failed'][0]['key'], $result['failed'][0]['part'], $result['failed'][0]['relation']]);
+        self::assertSame(['onFlexObjectBeforeSave books/lotr', 'onFlexObjectBeforeSave books/hobbit', 'onFlexObjectAfterSave books/hobbit'], $this->bookEvents($seen), 'No save runs twice');
         self::assertSame(['authors/tolkien'], $this->trashed(), 'The entry stays with the re-link it still owes');
         self::assertSame(['lotr'], array_column($this->entryOf('authors', 'tolkien')['nullified'], 'key'));
 
@@ -326,6 +325,127 @@ class TrashRestoreTest extends TrashTestCase
         self::assertSame([['type' => 'books', 'key' => 'lotr', 'relation' => 'author']], $again['relinked']);
         self::assertSame('tolkien', $this->get('books', 'lotr')?->getNestedProperty('author'));
         self::assertSame([], $this->trashed());
+    }
+
+    #[Test]
+    public function an_object_whose_save_already_ran_in_a_failed_batch_is_not_saved_again(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'tolkien');
+        $entry = $this->entryOf('authors', 'tolkien');
+
+        // lotr is refused after hobbit's save events ran: hobbit is not stored, and not saved a second time either.
+        $stop = static function (\RocketTheme\Toolbox\Event\Event $e): void {
+            if ($e['object']->getFlexType() === 'books' && $e['object']->getKey() === 'lotr') {
+                throw new \RuntimeException('locked');
+            }
+        };
+        [$result, $seen] = $this->restoreWatching('authors', $entry['id'], ['onFlexObjectBeforeSave' => $stop]);
+
+        self::assertSame([], $result['relinked']);
+        self::assertEqualsCanonicalizing(['hobbit', 'lotr'], array_column($result['failed'], 'key'));
+        self::assertSame(['onFlexObjectBeforeSave books/hobbit', 'onFlexObjectBeforeSave books/lotr'], $this->bookEvents($seen));
+        self::assertNull($this->get('books', 'hobbit')?->getNestedProperty('author'));
+
+        $again = $this->trash->restore('authors', $entry['id']);
+        self::assertSame([], $again['failed']);
+        self::assertCount(2, $again['relinked']);
+        self::assertSame([], $this->trashed());
+    }
+
+    #[Test]
+    public function objects_stored_before_a_batch_failed_are_not_written_again(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'tolkien');
+        $entry = $this->entryOf('authors', 'tolkien');
+
+        // Every object is stored, then an after-save listener fails on hobbit: nothing is saved a second time.
+        $fail = static function (\RocketTheme\Toolbox\Event\Event $e): void {
+            if ($e['object']->getFlexType() === 'books' && $e['object']->getKey() === 'hobbit') {
+                throw new \RuntimeException('mail server down');
+            }
+        };
+        [$result, $seen] = $this->restoreWatching('authors', $entry['id'], ['onFlexObjectAfterSave' => $fail]);
+
+        self::assertSame([], $result['failed']);
+        self::assertEqualsCanonicalizing(['hobbit', 'lotr'], array_column($result['relinked'], 'key'));
+        $events = $this->bookEvents($seen);
+        self::assertSame(1, count(array_keys($events, 'onFlexObjectBeforeSave books/hobbit', true)));
+        self::assertSame(1, count(array_keys($events, 'onFlexObjectBeforeSave books/lotr', true)));
+        self::assertSame('tolkien', $this->get('books', 'hobbit')?->getNestedProperty('author'));
+        self::assertSame('tolkien', $this->get('books', 'lotr')?->getNestedProperty('author'));
+        self::assertSame([], $this->trashed());
+    }
+
+    #[Test]
+    public function a_write_that_fails_part_way_keeps_the_relinks_already_stored(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'tolkien');
+        $entry = $this->entryOf('authors', 'tolkien');
+        $folder = self::$root . '/data/books/lotr';
+        chmod($folder, 0555);
+        try {
+            [$result, $seen] = $this->restoreWatching('authors', $entry['id'], []);
+        } finally {
+            chmod($folder, 0775);
+        }
+
+        self::assertSame([['type' => 'books', 'key' => 'hobbit', 'relation' => 'author']], $result['relinked']);
+        self::assertSame(['lotr'], array_column($result['failed'], 'key'));
+        self::assertSame(['onFlexObjectBeforeSave books/hobbit', 'onFlexObjectBeforeSave books/lotr'], $this->bookEvents($seen));
+        $this->directories['books']->clearCache();
+        self::assertSame('tolkien', $this->get('books', 'hobbit')?->getNestedProperty('author'));
+        self::assertSame(['hobbit'], $this->directories['books']->getIndex()->filterBy(['author' => 'tolkien'])->getKeys());
+
+        $again = $this->trash->restore('authors', $entry['id']);
+        self::assertSame([['type' => 'books', 'key' => 'lotr', 'relation' => 'author']], $again['relinked']);
+        self::assertSame([], $this->trashed());
+    }
+
+    /**
+     * Restore with extra save listeners, and every save event of the restore.
+     *
+     * @param array<string, callable> $listeners
+     * @return array{0: array<string, mixed>, 1: list<string>}
+     */
+    private function restoreWatching(string $type, string $id, array $listeners): array
+    {
+        $events = \Grav\Common\Grav::instance()['events'];
+        $seen = [];
+        $watch = static function (\RocketTheme\Toolbox\Event\Event $e, string $name) use (&$seen): void {
+            $seen[] = $name . ' ' . $e['object']->getFlexType() . '/' . $e['object']->getKey();
+        };
+        $all = ['onFlexObjectBeforeSave' => [$watch], 'onFlexObjectAfterSave' => [$watch]];
+        foreach ($listeners as $name => $listener) {
+            $all[$name][] = $listener;
+        }
+        foreach ($all as $name => $list) {
+            foreach ($list as $listener) {
+                $events->addListener($name, $listener, $listener === $watch ? 1000 : 100);
+            }
+        }
+        try {
+            $result = $this->trash->restore($type, $id);
+        } finally {
+            foreach ($all as $name => $list) {
+                foreach ($list as $listener) {
+                    $events->removeListener($name, $listener);
+                }
+            }
+        }
+
+        return [$result, $seen];
+    }
+
+    /**
+     * @param list<string> $seen
+     * @return list<string>
+     */
+    private function bookEvents(array $seen): array
+    {
+        return array_values(array_filter($seen, static fn (string $s): bool => str_contains($s, ' books/')));
     }
 
     #[Test]

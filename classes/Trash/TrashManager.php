@@ -836,9 +836,10 @@ final class TrashManager
     /**
      * Re-link the cleared references of a batch ({@see relink()}), with the objects of each directory loaded together
      * and saved together ({@see FlexDirectory::saveObjects()}): one storage write and one index rebuild per directory
-     * instead of one per reference. Each object still fires its save events. When a directory's write fails, its
-     * objects are saved one by one, and the re-links of each object that still can't be saved are reported as failed,
-     * with the object left as stored.
+     * instead of one per reference. Each object fires its save events once. When a directory's write fails part way,
+     * the objects stored before the failure keep their re-links, the objects the batch never reached are saved one by
+     * one, and the re-links of an object whose save started but was not stored (or that still can't be saved) are
+     * reported as failed, with the object left as stored, for the next restore.
      *
      * @param list<array<string, mixed>> $nullified
      * @param array<string, array<string, true>> $back
@@ -886,15 +887,41 @@ final class TrashManager
 
         foreach ($changed as $type => $list) {
             $directory = ($this->directories)($type);
-            try {
-                $directory?->saveObjects(array_values($list));
+            if ($directory === null) {
                 continue;
-            } catch (Throwable) {
-                // One object refused (a listener, a file that can't be written): save them one by one below, so only
-                // the re-links of the objects that fail are kept for the next restore.
             }
+            // Which objects the batch started to save: their save events ran, so they are never saved again here.
+            $began = [];
+            $track = static function ($event) use (&$began): void {
+                $object = $event['object'] ?? null;
+                if (is_object($object)) {
+                    $began[spl_object_id($object)] = true;
+                }
+            };
+            $events = Grav::instance()['events'] ?? null;
+            $events?->addListener('onFlexObjectBeforeSave', $track, PHP_INT_MAX);
+            $failure = null;
+            try {
+                $directory->saveObjects(array_values($list));
+            } catch (Throwable $e) {
+                // One object refused (a listener, a file that can't be written).
+                $failure = $e;
+            } finally {
+                $events?->removeListener('onFlexObjectBeforeSave', $track);
+            }
+            if ($failure === null) {
+                continue;
+            }
+            // An object stored before the failure keeps its re-links. One whose save started and did not get stored
+            // keeps them open for the next restore. Only one the batch never reached is saved on its own now.
             foreach ($list as $key => $object) {
                 try {
+                    if ($this->isStoredAsChanged($directory, $object, $undo[$type][$key])) {
+                        continue;
+                    }
+                    if (isset($began[spl_object_id($object)])) {
+                        throw $failure;
+                    }
                     $object->save();
                 } catch (Throwable $e) {
                     // The object may be the directory's cached one: leave it as stored, not as the failed save had it.
@@ -907,6 +934,33 @@ final class TrashManager
         }
 
         return $results;
+    }
+
+    /**
+     * Whether the storage holds an object's re-linked fields as the object has them now: a batch save that failed
+     * part way stored it before it failed.
+     *
+     * @param list<array{0: int, 1: string, 2: mixed}> $changes Index, field, value before.
+     */
+    private function isStoredAsChanged(FlexDirectory $directory, FlexObjectInterface $object, array $changes): bool
+    {
+        try {
+            $storageKey = (string)$object->getStorageKey();
+            $row = $directory->getStorage()->readRows([$storageKey => null])[$storageKey] ?? null;
+        } catch (Throwable) {
+            return false;
+        }
+        if (!is_array($row) || isset($row['__ERROR'])) {
+            return false;
+        }
+        foreach ($changes as [, $field]) {
+            $stored = FlexRelation::keysFromValue(Utils::getDotNotation($row, $field), true);
+            if ($stored !== FlexRelation::keysFromValue($object->getNestedProperty($field), true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
