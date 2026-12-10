@@ -61,6 +61,8 @@ class McpManifestTest extends TestCase
             'flex_get_blueprint',
             'flex_list_objects',
             'flex_get_object',
+            'flex_list_related',
+            'flex_get_references',
             'flex_create_object',
             'flex_update_object',
             'flex_delete_object',
@@ -112,7 +114,7 @@ class McpManifestTest extends TestCase
 
         // The route decides per directory (api.contacts.read, ...); a manifest
         // permission would hide these from keys scoped to one directory.
-        foreach (['flex_list_objects', 'flex_get_object', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_media', 'flex_delete_media'] as $name) {
+        foreach (['flex_list_objects', 'flex_get_object', 'flex_list_related', 'flex_get_references', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_media', 'flex_delete_media'] as $name) {
             self::assertNull($tools[$name], $name);
         }
         foreach (['flex_list_directories', 'flex_get_directory', 'flex_get_blueprint'] as $name) {

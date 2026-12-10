@@ -1,5 +1,5 @@
 # v2.0.0
-## 12/09/2026
+## 12/10/2026
 
 1. [](#new)
     * Short-form blueprints: a title, `form.fields` and a few field hints (`list`, `search`, `filter`) give a full directory, with storage, list columns, search, menu, route and permissions filled in by Grav 2.2.43
@@ -16,6 +16,14 @@
     * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
     * New `flex_batch_objects` MCP tool
     * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
+    * Relations (`type: relation` fields, Grav 2.2.43): every object carries its label in `__label` and the key and label of each related object in `__related`, and `include=` brings the related objects along
+    * `GET /flex-objects/{type}/{key}/related/{name}` lists the objects a relation leads to, in either direction, as the related directory's own list
+    * Deletes follow each relation's `on_delete` and are checked before anything is written: a blocked delete answers 409 `flex_restricted` with what still points at the object, one that is too large 409 `flex_delete_too_large`, and one that would change objects the caller may not change 403 `flex_delete_forbidden`. Batch delete reports these per key
+    * `GET /flex-objects/{type}/{key}/references` says what deleting an object would block, clear or also delete
+    * Directory metadata lists `relations` (each relation field, and the relations pointing at the directory with their panel), relation fields with the directory they point at, and index fields
+    * Filters and sorting on relation fields and `index: true` fields read the directory index, so only the page of objects is loaded, and `filters[field][in]=a,b` matches any of several keys
+    * The doctor checks relations: unknown or disabled targets, relations inside lists, reverse names that clash, cascades that would delete accounts, `nullify` on required fields, fields that can't be indexed, delete loops between directories and keys of objects that no longer exist
+    * New `flex_list_related` and `flex_get_references` MCP tools, and `include` on `flex_get_object` and `flex_list_objects`
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
@@ -25,6 +33,9 @@
     * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
     * Directory metadata says per field whether the caller can show it as a list column (`selectable`), so the column chooser also offers fields with `filter: false`
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
+    * Changing a relation field needs `list` on the directory it points at, and a key that doesn't exist there is a validation error naming the field
+    * The user groups metadata offers the `members` relation from accounts, so a group's page can list its members
+    * README: a "Relations" section built around books and authors
 3. [](#bugfix)
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
     * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
@@ -50,6 +61,7 @@
     * An account that only holds the old `admin.super` no longer sees a directory in the sidebar that is explicitly denied to it
     * `order[]=desc` in a list request no longer raises a PHP warning
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
+    * An account holding only `api.super` now gets the fields guarded by `security@: admin.super` in directory metadata, as it does on every other route
 
 # v1.4.23
 ## 12/10/2026

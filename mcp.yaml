@@ -34,7 +34,10 @@ tools:
     description: >
       Return one Flex directory's metadata: title, description, list columns
       with their field types and option labels, edit and export configuration,
-      and searchable fields. Use get_blueprint for the full field definitions.
+      searchable fields, and `relations`: `forward` lists its relation fields
+      (the directory each points at) and `inverse` lists the relations of other
+      directories pointing at it, whose names list_related takes. Use
+      get_blueprint for the full field definitions.
     method: GET
     path: /flex-objects/{type}/metadata
     permission: api.access
@@ -64,7 +67,10 @@ tools:
       List the objects in a Flex directory with paging, full-text search, sorting
       and filters. Each row carries `key` and the directory's
       configured list columns (or every field when the directory configures
-      none). Use get_object for one object with everything on it.
+      none), its display name in `__label`, and `__related`: for each relation
+      field, the key and label of the object (or objects) it points at. A
+      relation field filters by key, e.g. {"author": {"in": "tolkien,herbert"}}.
+      Use get_object for one object with everything on it.
     method: GET
     path: /flex-objects/{type}
     input:
@@ -80,18 +86,68 @@ tools:
           type: object
           description: "Filters, field name to a value, a list of accepted values, or an object with eq, in, from, to or contains, e.g. {\"published\": true, \"year\": {\"from\": 1990}}"
           additionalProperties: true
+        keys: { type: string, description: "Comma-separated object keys: only these objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
 
   - name: get_object
     title: Get a Flex object
     description: >
-      Return one Flex object with every stored field, plus `key` and a read-only
-      `__meta` block (type, key, storage key and path).
+      Return one Flex object with every stored field, plus `key`, a read-only
+      `__meta` block (type, key, storage key and path), its display name in
+      `__label` and, in `__related`, the key and label of every object its
+      relation fields point at. `include` adds those objects themselves.
     method: GET
     path: /flex-objects/{type}/{key}
     input:
       type: object
       properties:
         type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+
+  - name: list_related
+    title: List related Flex objects
+    description: >
+      List the objects one relation of an object leads to, as the related
+      directory's own list (same columns, paging, search, sorting and filters).
+      `name` is a relation field of the object (forward: the objects it points
+      at, in stored order) or the name of a relation pointing at it from another
+      directory (inverse, e.g. an author's `books`), as get_directory lists
+      under `relations`.
+    method: GET
+    path: /flex-objects/{type}/{key}/related/{name}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type of the object, e.g. authors" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        name: { type: string, description: "Relation name: a relation field, or an inverse relation from get_directory" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string }
+        sort: { type: string }
+        order: { type: string, enum: [asc, desc] }
+        filters:
+          type: object
+          description: "Filters on the related directory's fields, as for list_objects"
+          additionalProperties: true
+
+  - name: get_references
+    title: Get what deleting a Flex object would change
+    description: >
+      Say what deleting an object would do to the objects that point at it,
+      without deleting anything: `blocked` when a relation with
+      `on_delete: restrict` still has objects pointing at it, the number of
+      other objects the delete would change (`writes`), and per relation its
+      `on_delete` (restrict blocks, nullify clears the field, cascade deletes
+      them too), a count and the first few objects. Use it to explain or
+      prepare a delete.
+    method: GET
+    path: /flex-objects/{type}/{key}/references
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. authors" }
         key: { type: string, description: "Object key, as returned by list_objects" }
 
   - name: create_object
@@ -140,7 +196,10 @@ tools:
     title: Delete a Flex object
     description: >
       Delete a Flex object and, for folder-stored directories, the media stored
-      with it. Returns nothing on success.
+      with it. Returns nothing on success. Relations decide what else happens:
+      objects pointing at it are cleared or deleted with it, and when some still
+      block the delete it fails with a 409 listing them (get_references says so
+      beforehand).
     method: DELETE
     path: /flex-objects/{type}/{key}
     input:

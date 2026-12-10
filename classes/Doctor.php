@@ -25,6 +25,8 @@ use function is_string;
  */
 class Doctor
 {
+    use DoctorRelations;
+
     /** Properties every Flex object has without a form field. */
     /** Types with their own Admin2 screens. */
     private const DEDICATED_TYPES = ['pages', 'user-accounts', 'user-groups'];
@@ -125,6 +127,7 @@ class Doctor
         }
 
         $items = array_merge($items, $this->checkStorage($directory));
+        $items = array_merge($items, $this->checkRelations($directory, $blueprint, $schema));
 
         // A custom object class can answer for properties no form field declares (a page's `menu` or `full_route`),
         // so only directories using the generic object class get their column and search names checked.

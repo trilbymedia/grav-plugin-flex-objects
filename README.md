@@ -148,7 +148,66 @@ $ bin/plugin flex-objects doctor
 $ bin/plugin flex-objects doctor books
 ```
 
-The doctor loads each configured directory and reports YAML errors, missing blueprint files, storage classes that don't exist, storage folders that aren't writable, list and search fields that aren't in the form, and directories no group has been given access to. It exits with status 1 when it finds an error. Super admins see the same findings in Admin2.
+The doctor loads each configured directory and reports YAML errors, missing blueprint files, storage classes that don't exist, storage folders that aren't writable, list and search fields that aren't in the form, and directories no group has been given access to. For relations it also checks that `to` names an enabled directory, that no two relations claim the same reverse name, that no relation sits inside a list, that accounts are never deleted by a cascade, that a required field isn't cleared by `nullify`, that index fields can be indexed, delete loops between directories, and keys that point at objects that no longer exist. It exits with status 1 when it finds an error. Super admins see the same findings in Admin2.
+
+## Relations
+
+A `relation` field points at objects of another directory. Take a small library: authors, genres, books that point at both, and reviews that point at a book.
+
+```yaml
+# user/blueprints/flex-objects/books.yaml
+title: Books
+icon: book
+label: '{{ object.title }}'
+
+form:
+  fields:
+    title: { type: text, list: link, search: true }
+    author:
+      type: relation
+      to: authors
+      validate:
+        required: true
+      list: true
+    genres: { type: relation, to: genres, multiple: true, on_delete: nullify, list: true }
+    year: { type: number, index: true, list: true }
+```
+
+```yaml
+# user/blueprints/flex-objects/reviews.yaml
+title: Reviews
+form:
+  fields:
+    title: { type: text, list: link }
+    book: { type: relation, to: books, on_delete: cascade, list: true }
+```
+
+A relation field stores the key of the object it points at (`author: tolkien`), or a list of keys with `multiple: true` (`genres: [fantasy, crime]`), in the order they were picked. Admin2 shows a picker that searches the target directory, and lists show the label of each related object rather than its key. The label comes from the target blueprint's top-level `label`.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `to` | a directory type | The directory the field points at (required). Any enabled directory but `pages`; a directory may point at itself, for a category tree. |
+| `multiple` | `true` | A list of keys instead of one. |
+| `on_delete` | `restrict` (default), `nullify`, `cascade` | What deleting the target does to the objects pointing at it: block the delete while any point at it, remove the key from them, or delete them too. |
+| `inverse` | a name, or `false` | The name of the reverse relation on the target (`books` on an author by default, the source directory's type). `false` hides it. |
+| `index` | `true` | On any short single-value field (`year` above): keep its value in the directory index, so filters and sorting on it don't load the objects. Relation fields are always indexed. |
+
+Every relation also works in reverse: an author's `books` are the books whose `author` is that author. In Admin2 the author's edit screen shows a panel listing them, with a button to add a book that already points at the author.
+
+Deletes follow `on_delete` and are checked before anything is written. Deleting an author with books fails with the books that still point at it; deleting a genre removes it from its books; deleting a book deletes its reviews. Admin2 says what a delete will change before you confirm it. A delete that would change more than 500 other objects is refused.
+
+The built-in account `groups` field is a relation to `user-groups` with `on_delete: nullify` and the reverse name `members`, so a group's page lists its members and deleting a group removes it from them.
+
+In Twig, an object's relations are a method call away:
+
+```twig
+{{ book.related('author').name }}
+{% for genre in book.related('genres') %}{{ genre.title }}{% endfor %}
+{% for b in author.referencedBy('books') %}{{ b.title }}{% endfor %}
+{% for b in flex.collection('books').preloadRelated('author') %}{{ b.related('author').name }}{% endfor %}
+```
+
+`preloadRelated()` loads the authors of the whole list at once instead of one per book. Relations inside `list` fields and relations to pages are not supported yet.
 
 ## Configuration
 
@@ -186,12 +245,17 @@ All routes are under `/api/v1` and follow the directory's permissions.
 |---|---|
 | `GET /flex-objects` | Directories the caller can list, with object count, last update, permissions (`can`) and export formats. |
 | `GET /flex-objects/{type}/metadata` | List columns, field types and filter types, search fields, permissions and export settings. |
-| `GET /flex-objects/{type}` | Objects, with `page`, `per_page`, `search`, `sort`, `order` and `filters`. |
+| `GET /flex-objects/{type}` | Objects, with `page`, `per_page`, `search`, `sort`, `order`, `filters`, `keys` and `include`. |
+| `GET /flex-objects/{type}/{key}` | One object. Add `include=author,genres` to get the related objects along. |
+| `GET /flex-objects/{type}/{key}/related/{name}` | The objects a relation leads to, as the related directory's list: a relation field (`books/hobbit/related/genres`) or a reverse name (`authors/tolkien/related/books`). |
+| `GET /flex-objects/{type}/{key}/references` | What deleting the object would change: whether it is blocked, and per relation what would be cleared or deleted, with counts. |
 | `POST /flex-objects/{type}/batch` | `{"action": "update" or "delete", "keys": [...], "data": {...}}` for up to 500 objects. Every key is reported on its own. |
 | `GET /flex-objects/{type}/export` | The current view as `format=csv`, `json` or `yaml`, with the same `search`, `sort`, `filters` and optional `keys` as the list. |
 | `GET/POST /flex-objects/{type}/drafts/{draft}/media` | Media for an object that is still being created. Send the draft id as `_draft` when creating the object. |
 
-Filters are sent as `filters[field]=value` for an exact match, `filters[field][]=a&filters[field][]=b` for any of several values, and `filters[field][from]`, `filters[field][to]` or `filters[field][contains]` for ranges and text matches. Dates in `from` and `to` take any date format PHP understands, and a date-only `to` includes the whole day. Fields that aren't in the blueprint are ignored.
+Every object carries its label in `__label` and, in `__related`, the key and label of each object its relation fields point at; a related object the caller can't list shows its key only. A delete that relations block answers 409 with `code: flex_restricted` and what points at the object; one that would also change objects in a directory the caller may not change answers 403 with `code: flex_delete_forbidden` and the directories.
+
+Filters are sent as `filters[field]=value` for an exact match, `filters[field][]=a&filters[field][]=b` for any of several values, and `filters[field][from]`, `filters[field][to]` or `filters[field][contains]` for ranges and text matches. Dates in `from` and `to` take any date format PHP understands, and a date-only `to` includes the whole day. Fields that aren't in the blueprint are ignored. A relation field filters by key, and `filters[author][in]=tolkien,herbert` matches any of several.
 
 ## Admin2 Nested Detail Rows
 
@@ -276,7 +340,7 @@ The list API returns these previews under the reserved `__media` key of each row
 
 ## MCP Tools
 
-The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into eleven `flex_*` tools: list directories, read a directory's metadata and blueprint, list, read, create, update and delete objects, update or delete several objects at once, and list and delete their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
+The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into thirteen `flex_*` tools: list directories, read a directory's metadata and blueprint, list, read, create, update and delete objects, list the objects a relation leads to, say what a delete would change, update or delete several objects at once, and list and delete their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
 
 Because an object's fields come from the directory blueprint, `flex_create_object` and `flex_update_object` take them as a single `object` argument that is sent as the request body. A model should call `flex_get_blueprint` first to learn the field names. This needs API plugin 1.0.28 or later; an older API plugin skips the manifest with a warning in the `GET /api/v1/mcp/tools` response.
 
