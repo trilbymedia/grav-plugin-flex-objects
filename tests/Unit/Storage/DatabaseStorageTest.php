@@ -125,6 +125,67 @@ class DatabaseStorageTest extends StorageTestCase
     }
 
     #[Test]
+    public function a_new_object_is_inserted_and_never_replaces_one_created_meanwhile(): void
+    {
+        $storage = $this->db();
+        $storage->replaceRows(['ada' => ['name' => 'Ada', '__META' => ['create' => true]]]);
+        self::assertSame('Ada', $this->db()->readRows(['ada' => null])['ada']['name']);
+        $db = $this->flexDb();
+        self::assertSame(['name' => 'Ada'], json_decode((string)$db->connection()->fetchValue("SELECT index_json FROM {$db->table('objects')} WHERE obj_key = 'ada'"), true));
+
+        // Another request created the key after this one checked it was free.
+        try {
+            $this->db()->replaceRows(['ada' => ['name' => 'Someone else', '__META' => ['create' => true]]]);
+            self::fail('A create onto a taken key must fail');
+        } catch (\RuntimeException $e) {
+            self::assertSame('Cannot create new object (Already exists)', $e->getMessage());
+        }
+        self::assertSame('Ada', $this->db()->readRows(['ada' => null])['ada']['name']);
+        self::assertSame(1, (int)$db->connection()->fetchValue("SELECT COUNT(*) FROM {$db->table('values')} WHERE obj_key = 'ada' AND field = 'name'"));
+
+        // Without the marker a save still writes over the stored row, as an import or a plain replaceRows expects.
+        $this->db()->replaceRows(['ada' => ['name' => 'Ada L.']]);
+        self::assertSame('Ada L.', $this->db()->readRows(['ada' => null])['ada']['name']);
+    }
+
+    #[Test]
+    public function a_changed_key_is_written_in_one_transaction_and_a_failed_write_keeps_the_old_key(): void
+    {
+        $options = ['key' => 'slug', 'fields' => ['slug' => ['type' => 'text'], 'title' => ['type' => 'text']], 'list_fields' => ['slug', 'title'], 'index_fields' => ['slug']];
+        $storage = $this->db($options);
+        $storage->replaceRows(['old' => ['slug' => 'old', 'title' => 'T'], 'taken' => ['slug' => 'taken', 'title' => 'X']]);
+
+        try {
+            $this->db($options)->replaceRows(['taken' => ['slug' => 'taken', 'title' => 'T2', '__META' => ['storage_key' => 'old']]]);
+            self::fail('A rename onto a taken key must fail');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('already taken', $e->getMessage());
+        }
+
+        $db = $this->flexDb();
+        $values = $db->table('values');
+        $db->connection()->execute("CREATE TRIGGER refuse_new BEFORE INSERT ON {$values} WHEN NEW.obj_key = 'new' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        try {
+            $this->db($options)->replaceRows(['new' => ['slug' => 'new', 'title' => 'T2', '__META' => ['storage_key' => 'old']]]);
+            self::fail('The values write was meant to fail');
+        } catch (\Throwable $e) {
+            self::assertStringContainsString('refused', $e->getMessage());
+        }
+        $rows = $this->db($options)->readRows(['old' => null, 'new' => null, 'taken' => null]);
+        self::assertSame('T', $rows['old']['title']);
+        self::assertNull($rows['new']);
+        self::assertSame('X', $rows['taken']['title']);
+        self::assertSame(['old', 'taken'], array_column($db->connection()->fetchAll("SELECT DISTINCT obj_key FROM {$values} WHERE field = 'title' ORDER BY obj_key"), 'obj_key'));
+
+        $db->connection()->execute('DROP TRIGGER refuse_new');
+        $this->db($options)->replaceRows(['new' => ['slug' => 'new', 'title' => 'T2', '__META' => ['storage_key' => 'old']]]);
+        $rows = $this->db($options)->readRows(['old' => null, 'new' => null]);
+        self::assertNull($rows['old']);
+        self::assertSame('T2', $rows['new']['title']);
+        self::assertSame(['new', 'taken'], array_column($db->connection()->fetchAll("SELECT DISTINCT obj_key FROM {$values} WHERE field = 'title' ORDER BY obj_key"), 'obj_key'));
+    }
+
+    #[Test]
     public function missing_keys_read_as_null_and_are_left_out_of_meta(): void
     {
         $storage = $this->db();

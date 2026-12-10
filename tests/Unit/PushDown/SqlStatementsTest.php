@@ -31,6 +31,8 @@ class SqlStatementsTest extends TestCase
             '$objects' => 'the objects table name',
             '$this->storage->valuesTable()' => 'the validated prefix plus a fixed suffix',
             '$limit' => 'an integer batch size from config',
+            '$lock' => '` FOR UPDATE` or nothing, per engine',
+            '$this->db->tables()->kv' => 'the validated prefix plus a fixed suffix',
         ],
         'QueryCompiler.php' => [
             '$this->objects' => 'the validated table name',

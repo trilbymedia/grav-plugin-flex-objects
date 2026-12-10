@@ -245,6 +245,41 @@ class ReindexTest extends StorageTestCase
     }
 
     #[Test]
+    public function a_backfill_that_lost_its_lease_stops_after_the_batch_it_was_in(): void
+    {
+        $this->seed();
+        $storage = $this->db(self::V2, ['reindex_seconds' => 0, 'reindex_batch' => 2]);
+        $db = $this->flexDb();
+        $lease = $storage->reindexer()->leaseName();
+
+        $batches = 0;
+        $finished = $storage->reindex(false, static function () use (&$batches, $db, $lease): void {
+            $batches++;
+            // The lease ran out during the batch and another process took it over.
+            $db->connection()->execute("UPDATE {$db->tables()->locks} SET locked_by = 'someone-else' WHERE name = ?", [$lease]);
+        });
+
+        self::assertFalse($finished);
+        self::assertSame(1, $batches, 'No second batch without the lease');
+        self::assertSame(['done' => 2, 'cursor' => 'b'], $storage->reindexer()->progress());
+    }
+
+    #[Test]
+    public function a_batch_of_a_process_with_an_older_blueprint_writes_nothing(): void
+    {
+        $this->seed();
+        $old = $this->db(self::V2, ['reindex_seconds' => 0, 'reindex_batch' => 2]);
+        $old->reindexer()->sync();
+
+        // Another process with a newer blueprint gets there first.
+        $this->db(self::V1, ['reindex_seconds' => 0])->reindexer()->sync();
+        $state = $this->flexDb()->kv()->get($old->reindexer()->stateKey());
+
+        self::assertFalse($old->reindexer()->runFor(null));
+        self::assertSame($state, $this->flexDb()->kv()->get($old->reindexer()->stateKey()), 'The newer state is left as it was');
+    }
+
+    #[Test]
     public function another_process_holding_the_lease_makes_a_request_skip_the_backfill(): void
     {
         $this->seed();

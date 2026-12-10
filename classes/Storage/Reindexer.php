@@ -10,6 +10,7 @@ use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Database\Lease;
 use function array_diff_key;
 use function array_intersect_assoc;
 use function count;
+use function in_array;
 use function is_array;
 use function is_string;
 use function json_decode;
@@ -37,6 +38,8 @@ final class Reindexer
     /** @var array{fp: ?string, ready: array<string, string>, target: array<string, string>, cursor: ?string, done: int}|null */
     private ?array $state = null;
     private ?string $fingerprint = null;
+    /** Set by a batch that found the state written for another blueprint than this process has. */
+    private bool $stale = false;
 
     public function __construct(
         private readonly DatabaseStorage $storage,
@@ -119,8 +122,9 @@ final class Reindexer
 
         $target = $this->storage->getFieldSignatures();
         $this->db->connection()->transaction(function (Connection $c) use ($target): void {
-            // Read again inside the transaction: another request may have got here first.
-            $state = $this->load();
+            // Read again inside the transaction, locked: another request may have got here first, and a backfill
+            // batch must not write its older state over this one.
+            $state = $this->load($c);
             if ($state['fp'] === $this->fingerprint()) {
                 $this->state = $state;
 
@@ -142,8 +146,8 @@ final class Reindexer
     public function restart(): void
     {
         $this->sync();
-        $this->db->connection()->transaction(function (): void {
-            $state = $this->load();
+        $this->db->connection()->transaction(function (Connection $c): void {
+            $state = $this->load($c);
             $state['cursor'] = null;
             $state['done'] = 0;
             $state['full'] = true;
@@ -171,10 +175,14 @@ final class Reindexer
 
         $deadline = $seconds === null ? null : microtime(true) + $seconds;
         try {
+            $this->stale = false;
             while (true) {
                 $finished = $this->batch();
                 if ($finished) {
                     return true;
+                }
+                if ($this->stale) {
+                    return false;
                 }
                 if ($afterBatch !== null) {
                     $state = $this->state();
@@ -183,7 +191,10 @@ final class Reindexer
                 if ($deadline !== null && microtime(true) >= $deadline) {
                     return false;
                 }
-                $lease->renew($this->leaseName(), self::LEASE_TTL);
+                // A batch that outlived the lease: another process may have taken it over, so stop here.
+                if (!$lease->renew($this->leaseName(), self::LEASE_TTL)) {
+                    return false;
+                }
             }
         } finally {
             $lease->release($this->leaseName());
@@ -209,18 +220,28 @@ final class Reindexer
 
     private function rewriteBatch(Connection $c): bool
     {
-        $state = $this->load();
+        $state = $this->load($c);
         if (!$this->needsWork($state)) {
             $this->state = $state;
 
             return true;
         }
+        if ($state['fp'] !== $this->fingerprint()) {
+            // The blueprint changed under this process: the request that has the new one carries on, not this one.
+            $this->state = $state;
+            $this->stale = true;
 
+            return false;
+        }
+
+        // The rows are locked until the batch commits (MySQL, PostgreSQL), so a save of one of them waits and then
+        // writes its own values after the batch, never before it; SQLite runs one write transaction at a time.
         $limit = max(1, $this->batch);
         $objects = $this->storage->objectsTable();
+        $lock = $this->forUpdate($c);
         $rows = $state['cursor'] === null
-            ? $c->fetchAll("SELECT obj_key, data FROM {$objects} WHERE type = ? ORDER BY obj_key LIMIT {$limit}", [$this->type])
-            : $c->fetchAll("SELECT obj_key, data FROM {$objects} WHERE type = ? AND obj_key > ? ORDER BY obj_key LIMIT {$limit}", [$this->type, $state['cursor']]);
+            ? $c->fetchAll("SELECT obj_key, data FROM {$objects} WHERE type = ? ORDER BY obj_key LIMIT {$limit}{$lock}", [$this->type])
+            : $c->fetchAll("SELECT obj_key, data FROM {$objects} WHERE type = ? AND obj_key > ? ORDER BY obj_key LIMIT {$limit}{$lock}", [$this->type, $state['cursor']]);
 
         foreach ($rows as $row) {
             $key = (string)$row['obj_key'];
@@ -260,11 +281,27 @@ final class Reindexer
     }
 
     /**
+     * ` FOR UPDATE` on the engines that lock rows that way, else nothing.
+     */
+    private function forUpdate(Connection $c): string
+    {
+        return in_array($c->dialect()->name(), ['mysql', 'pgsql'], true) ? ' FOR UPDATE' : '';
+    }
+
+    /**
+     * The state, read through the kv store, or inside a transaction straight from the kv table with its row locked
+     * until the transaction ends (MySQL, PostgreSQL), so two transactions that change it take turns.
+     *
      * @return array{fp: ?string, ready: array<string, string>, target: array<string, string>, cursor: ?string, done: int}
      */
-    private function load(): array
+    private function load(?Connection $c = null): array
     {
-        $raw = $this->db->kv()->get($this->stateKey());
+        if ($c !== null && $this->forUpdate($c) !== '') {
+            $raw = $c->fetchValue("SELECT kv_value FROM {$this->db->tables()->kv} WHERE kv_key = ? FOR UPDATE", [$this->stateKey()]);
+            $raw = $raw !== null ? (string)$raw : null;
+        } else {
+            $raw = $this->db->kv()->get($this->stateKey());
+        }
         $state = is_string($raw) ? json_decode($raw, true) : null;
         $state = is_array($state) ? $state : [];
 

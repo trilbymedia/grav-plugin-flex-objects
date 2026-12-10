@@ -18,11 +18,13 @@ use Grav\Plugin\FlexObjects\Database\FlexDbException;
 use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Database\Connection;
 use InvalidArgumentException;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use PDOException;
 use RuntimeException;
 use function array_chunk;
 use function array_fill;
 use function array_slice;
 use function array_key_exists;
+use function array_keys;
 use function count;
 use function implode;
 use function in_array;
@@ -770,15 +772,22 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $key = $this->normalizeKey($key);
         $this->assertKey($key);
 
-        // A changed key renames (or copies) the stored object first, as the file storages do.
+        // A changed key copies the stored object first, or renames it in the same transaction as the write below, so
+        // a write that fails leaves the object under its old key. Its media folder moves once that has committed.
         $oldKey = $row['__META']['storage_key'] ?? null;
+        $rename = null;
         if (is_string($oldKey) && $oldKey !== '' && $oldKey !== $key) {
             if (!empty($row['__META']['copy'])) {
                 $this->copyRow($oldKey, $key);
-            } else {
-                $this->renameRow($oldKey, $key);
+            } elseif ($this->hasKey($oldKey)) {
+                if ($this->hasKey($key)) {
+                    throw new RuntimeException("Cannot rename object '{$oldKey}': key '{$key}' is already taken");
+                }
+                $rename = $oldKey;
             }
         }
+        // A new object (core marks it) is inserted, never written over one that another request created meanwhile.
+        $create = $stamps === null && $rename === null && !empty($row['__META']['create']) && !isset($row['__META']['storage_key']);
 
         unset($row[$this->keyField], $row['__META'], $row['__ERROR']);
 
@@ -791,15 +800,43 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $updated = $stamps['updated'] ?? $now;
 
         // The objects row and its values change together. `created_at` is set on insert only, except for an import, which sets both times.
-        $this->conn()->transaction(function (Connection $c) use ($key, $json, $data, $created, $updated, $stamps): void {
-            $index = $this->writeValues($c, $key, $data);
-            $c->upsert(
-                $this->objectsTable(),
-                ['type' => $this->type, 'obj_key' => $key, 'created_at' => $created, 'updated_at' => $updated, 'data' => $json, 'index_json' => $index],
-                ['type', 'obj_key'],
-                $stamps === null ? ['updated_at', 'data', 'index_json'] : ['created_at', 'updated_at', 'data', 'index_json']
-            );
-        });
+        try {
+            $this->conn()->transaction(function (Connection $c) use ($key, $json, $data, $created, $updated, $stamps, $rename, $create): void {
+                if ($rename !== null) {
+                    $c->execute("UPDATE {$this->objectsTable()} SET obj_key = ? WHERE type = ? AND obj_key = ?", [$key, $this->type, $rename]);
+                    $c->execute("DELETE FROM {$this->valuesTable()} WHERE type = ? AND obj_key = ?", [$this->type, $rename]);
+                }
+                $row = ['type' => $this->type, 'obj_key' => $key, 'created_at' => $created, 'updated_at' => $updated, 'data' => $json];
+                if ($create) {
+                    // The row goes in first: a key taken meanwhile fails here, before any values are written.
+                    $row['index_json'] = null;
+                    $c->insertMany($this->objectsTable(), array_keys($row), [$row]);
+                    $c->execute("UPDATE {$this->objectsTable()} SET index_json = ? WHERE type = ? AND obj_key = ?", [$this->writeValues($c, $key, $data), $this->type, $key]);
+
+                    return;
+                }
+                $index = $this->writeValues($c, $key, $data);
+                $c->upsert(
+                    $this->objectsTable(),
+                    $row + ['index_json' => $index],
+                    ['type', 'obj_key'],
+                    $stamps === null ? ['updated_at', 'data', 'index_json'] : ['created_at', 'updated_at', 'data', 'index_json']
+                );
+            });
+        } catch (PDOException $e) {
+            if ($create && $this->conn()->isUniqueViolation($e)) {
+                throw new RuntimeException('Cannot create new object (Already exists)', 0, $e);
+            }
+            throw $e;
+        }
+
+        if ($rename !== null) {
+            $from = $this->mediaFolderOf($rename);
+            $to = $this->mediaFolderOf($key);
+            if ($from !== null && $to !== null && is_dir($from)) {
+                Folder::move($from, $to);
+            }
+        }
 
         $result = $stored;
         $result['__META'] = $this->getMetaData([$key])[$key] ?? ['storage_key' => $key, 'storage_timestamp' => $now];
