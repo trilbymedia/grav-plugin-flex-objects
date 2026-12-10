@@ -39,6 +39,12 @@ class FlexApiControllerFieldAccessTest extends TestCase
     private array $config = [];
     /** @var list<array<string, mixed>> */
     private array $sorted = [];
+    /** @var array<string, array<string, mixed>> Fields added to the blueprint by one test. */
+    private array $extraFields = [];
+    /** @var array<string, array<string, mixed>> Schema items added by one test. */
+    private array $schemaItems = [];
+    /** @var array<string, FlexDirectory> The other directories of the site. */
+    private array $others = [];
 
     protected function setUp(): void
     {
@@ -54,6 +60,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
             ? ['type' => 'select', 'options' => ['open' => 'Open', 'closed' => 'Closed']]
             : null);
         $this->blueprint = $this->createMock(Blueprint::class);
+        $schema->method('getState')->willReturnCallback(fn () => ['items' => $this->schemaItems]);
         $this->blueprint->method('schema')->willReturn($schema);
         $this->blueprint->method('init')->willReturnCallback(function () {
             $this->initialised = true;
@@ -66,7 +73,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
             'status' => ['type' => 'select', 'data-options@' => '\Foo::options'],
             'tax_id' => ['type' => 'text', 'validate' => $this->initialised ? ['ignore' => true] : []],
             'pin' => ['type' => 'password'],
-        ]);
+        ] + $this->extraFields);
 
         $this->directory = $this->createMock(FlexDirectory::class);
         $this->directory->method('getFlexType')->willReturn('books');
@@ -78,6 +85,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
 
         $flex = $this->createMock(Flex::class);
         $flex->method('getDirectory')->willReturn($this->directory);
+        $flex->method('getDirectories')->willReturnCallback(fn () => ['books' => $this->directory] + $this->others);
         $grav = $this->createMock(Grav::class);
         $grav->method('offsetGet')->willReturnCallback(fn ($key) => $key === 'flex_objects' ? $flex : null);
 
@@ -294,6 +302,131 @@ class FlexApiControllerFieldAccessTest extends TestCase
         $overview = new ReflectionMethod($this->controller, 'directoryOverview');
 
         self::assertSame(['count' => 10, 'updated' => 250], $overview->invoke($this->controller, $directory));
+    }
+
+    #[Test]
+    public function an_order_that_is_not_a_string_is_ignored_without_a_warning(): void
+    {
+        $this->sorted = [];
+        $this->invoke('viewCollection', ['sort' => 'title', 'order' => ['desc']], true);
+
+        // PHPUnit fails the test on the "Array to string conversion" warning the old cast raised.
+        self::assertSame([['title' => 'asc']], $this->sorted);
+    }
+
+    #[Test]
+    public function the_column_chooser_is_told_which_fields_can_be_columns(): void
+    {
+        $this->extraFields = ['code' => ['type' => 'text', 'filter' => false], 'body' => ['type' => 'markdown'], 'owner' => ['type' => 'user']];
+
+        $byName = array_column($this->invoke('describeFields', true), null, 'name');
+        // `filter: false` and a type without a filter still make a column.
+        self::assertTrue($byName['code']['selectable']);
+        self::assertNull($byName['code']['filter']);
+        self::assertTrue($byName['owner']['selectable']);
+        self::assertTrue($byName['status']['selectable']);
+        // Editors, secrets and what `security@` took away do not.
+        foreach (['body', 'pin', 'tax_id'] as $name) {
+            self::assertFalse($byName[$name]['selectable'], $name);
+        }
+
+        // A list-only caller can only pick the list columns.
+        $byName = array_column($this->invoke('describeFields', false), null, 'name');
+        self::assertTrue($byName['title']['selectable']);
+        self::assertFalse($byName['code']['selectable']);
+        self::assertFalse($byName['status']['selectable']);
+
+        // And `fields=` agrees with the metadata.
+        $access = $this->invoke('fieldInfo')['access'];
+        self::assertTrue($access->canSelect('code', true));
+        self::assertFalse($access->canSelect('code', false));
+    }
+
+    #[Test]
+    public function detail_rows_can_be_matched_exactly_by_the_foreign_key_of_a_relation(): void
+    {
+        // `owner` is a user field (no filter) and `code` has `filter: false`; the account directory lists orders
+        // under a user, and `tax_id` is hidden from this caller.
+        $this->extraFields = ['owner' => ['type' => 'user'], 'code' => ['type' => 'text', 'filter' => false]];
+        $this->others = [
+            'people' => $this->relatedDirectory('people', 'books', 'owner'),
+            'cases' => $this->relatedDirectory('cases', 'books', 'tax_id'),
+            'off' => $this->relatedDirectory('off', 'books', 'code', enabled: false),
+            'elsewhere' => $this->relatedDirectory('elsewhere', 'authors', 'code'),
+        ];
+
+        $filters = $this->invoke('knownFilters', [
+            'owner' => ['eq' => 'alice', 'contains' => 'al'],
+            'code' => ['eq' => 'x'],
+            'tax_id' => ['eq' => '9'],
+            'status' => ['eq' => 'open'],
+        ], false);
+
+        // The relation key takes an exact match only; the other fields stay out of reach of a list-only caller.
+        self::assertSame(['owner' => ['eq' => 'alice']], $filters);
+
+        // Contains and ranges on it are dropped altogether.
+        self::assertSame([], $this->invoke('knownFilters', ['owner' => ['contains' => 'al', 'from' => '1']], false));
+        // With `read` the usual rules apply as well.
+        self::assertSame(['owner' => ['eq' => 'alice'], 'status' => ['eq' => 'open']], $this->invoke('knownFilters', ['owner' => ['eq' => 'alice'], 'status' => ['eq' => 'open'], 'code' => ['eq' => 'x']], true));
+    }
+
+    #[Test]
+    public function list_columns_never_return_blocked_fields_or_the_secrets_inside_a_list(): void
+    {
+        $this->extraFields = ['connections' => ['type' => 'list']];
+        $this->schemaItems = [
+            'connections' => ['type' => 'list'],
+            'connections.name' => ['type' => 'text'],
+            'connections.api_key' => ['type' => 'password'],
+            'connections.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
+        ];
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $values = [
+            'title' => 'Dune', 'tax_id' => 'SE-99', 'pin' => '1234', 'Twofa_Secret' => 'JBSW',
+            'connections' => [['name' => 'a', 'api_key' => 'K1', 'cost' => 5], ['name' => 'b', 'api_key' => 'K2']],
+        ];
+        $object->method('getProperty')->willReturnCallback(static fn (string $name) => $values[$name] ?? null);
+        $object->method('getNestedProperty')->willReturn(null);
+        $access = $this->invoke('fieldInfo')['full'];
+
+        $serialize = new ReflectionMethod($this->controller, 'serializeForList');
+        $row = $serialize->invoke($this->controller, $object, ['title', 'tax_id', 'pin', 'Twofa_Secret', 'connections'], null, [], $access, false);
+
+        self::assertSame([
+            'key' => 'k1',
+            'title' => 'Dune',
+            'tax_id' => null,
+            'pin' => null,
+            'Twofa_Secret' => null,
+            'connections' => [['name' => 'a'], ['name' => 'b']],
+        ], $row);
+
+        // The same goes for a list without columns and for the export.
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $object->method('jsonSerialize')->willReturn($values);
+        $row = $serialize->invoke($this->controller, $object, [], null, [], $access, true);
+        self::assertSame(['key' => 'k1', 'title' => 'Dune', 'connections' => [['name' => 'a'], ['name' => 'b']]], $row);
+
+        $this->rows = [['key' => 'k1'] + $values];
+        $body = (string) $this->controller->export($this->request(['format' => 'json']))->getBody();
+        foreach (['K1', 'K2', 'SE-99', '1234', 'JBSW'] as $leak) {
+            self::assertStringNotContainsString($leak, $body, $leak);
+        }
+    }
+
+    private function relatedDirectory(string $type, string $relatedType, string $foreignKey, bool $enabled = true): FlexDirectory
+    {
+        $directory = $this->createMock(FlexDirectory::class);
+        $directory->method('getFlexType')->willReturn($type);
+        $directory->method('isEnabled')->willReturn($enabled);
+        $directory->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => $key === 'admin.list.detail'
+            ? ['enabled' => true, 'relation' => ['type' => $relatedType, 'local_key' => 'username', 'foreign_key' => $foreignKey]]
+            : $default);
+
+        return $directory;
     }
 
     /**

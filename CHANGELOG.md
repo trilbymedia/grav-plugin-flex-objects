@@ -23,6 +23,7 @@
     * Sidebar entries of directories with a generated `flex.<type>` group respect the API key scope cap
     * A large batch names only the list and the action in `X-Invalidates`, so proxies do not reject the response header
     * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
+    * Directory metadata says per field whether the caller can show it as a list column (`selectable`), so the column chooser also offers fields with `filter: false`
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, or fields `security@` hides, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
@@ -32,6 +33,11 @@
     * CSV exports also guard cells that start with a newline or spaces before a formula character
     * Value filters on non-toggle fields no longer match empty values (a country `no` or `0` matched every empty field), and stored `true`/`false` strings work for toggles
     * A blueprint with broken YAML no longer stops every API request with an error; it is left out of the sidebar and permissions and reported by the doctor
+    * Password, 2FA and `security@` fields that sit inside a `list` field stay out of exports and list columns, and a `security@` or password field named in `admin.list.fields` is no longer returned, filtered or sorted
+    * Credential names such as `Password` or `Twofa_Secret` are matched whatever their letter case
+    * Detail rows under a parent row (`admin.list.detail`) match their foreign key again for anyone who may list, whatever the field's type or filter setting, instead of showing every row
+    * An account that only holds the old `admin.super` no longer sees a directory in the sidebar that is explicitly denied to it
+    * `order[]=desc` in a list request no longer raises a PHP warning
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
 
 # v1.4.22

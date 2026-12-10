@@ -974,9 +974,10 @@ class FlexObjectsPlugin extends Plugin
 
         // Skip built-in types that already have dedicated admin-next UI
         $builtIn = ['pages', 'user-accounts', 'user-groups'];
-        // Accept either super-admin scope: admin-next sessions use api.super,
-        // legacy admin-classic accounts use admin.super.
-        $isSuperAdmin = $user && ($user->get('access.api.super') || $user->get('access.admin.super'));
+        // Super admin the way the API decides it (AbstractApiController::isSuperAdmin()): `api.super` granted by
+        // name. The old `admin.super` does not count, so a directory explicitly denied to such an account stays out.
+        $resolver = $user ? new PermissionResolver($this->grav['permissions']) : null;
+        $isSuperAdmin = $resolver && $resolver->resolveExact($user, 'api.super') === true;
 
         // We iterate every enabled directory, not just those returned by
         // getAdminMenuItems(). Directories whose blueprint omits `admin.menu`
@@ -1002,10 +1003,9 @@ class FlexObjectsPlugin extends Plugin
             }
         }
 
-        // Build the permission resolver once for the whole sweep; it caches the
-        // user's flattened access, so a fresh instance per directory would
-        // rebuild that map every iteration. Only needed for non-super-admins.
-        $resolver = $user && !$isSuperAdmin ? new PermissionResolver($this->grav['permissions']) : null;
+        // One resolver for the whole sweep; it caches the user's flattened access, so a fresh instance per
+        // directory would rebuild that map every iteration. Super admins skip the per-directory check.
+        $resolver = $isSuperAdmin ? null : $resolver;
 
         /** @var list<list<string>> $listRules The `authorize` rules of every directory shown. */
         $listRules = [];

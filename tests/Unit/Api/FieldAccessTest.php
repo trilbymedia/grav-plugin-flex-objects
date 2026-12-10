@@ -30,7 +30,11 @@ class FieldAccessTest extends TestCase
         'header.reset' => ['type' => 'text'],
     ];
 
-    private function access(array $listColumns = ['title', 'photo']): FieldAccess
+    /**
+     * @param list<string> $relationKeys
+     * @param array<string, array<string, mixed>> $schemaItems
+     */
+    private function access(array $listColumns = ['title', 'photo'], array $relationKeys = [], array $schemaItems = []): FieldAccess
     {
         $described = DirectoryFields::describe(
             self::FIELDS,
@@ -40,7 +44,7 @@ class FieldAccessTest extends TestCase
             static fn ($options): ?array => is_array($options) ? array_map('strval', $options) : null,
         );
 
-        return FieldAccess::fromBlueprint(self::FIELDS, $described, static fn (string $name): ?array => null, $listColumns);
+        return FieldAccess::fromBlueprint(self::FIELDS, $described, static fn (string $name): ?array => null, $listColumns, $schemaItems, $relationKeys);
     }
 
     #[Test]
@@ -197,5 +201,116 @@ class FieldAccessTest extends TestCase
         self::assertFalse(FieldAccess::isForbiddenName('password_hint'));
         self::assertFalse(FieldAccess::isForbiddenName('title'));
         self::assertContains('hashed_password', FieldAccess::forbiddenNames());
+    }
+
+    #[Test]
+    public function a_hidden_field_is_blocked_even_as_a_list_column(): void
+    {
+        $access = $this->access(['title', 'internal', 'pin']);
+
+        foreach (['internal', 'pin', 'otp', 'twofa_secret', 'Hashed_Password'] as $name) {
+            self::assertTrue($access->isBlocked($name), $name);
+        }
+        foreach (['title', 'year', 'photo', 'notes'] as $name) {
+            self::assertFalse($access->isBlocked($name), $name);
+        }
+        // A `security@` field listed as a column can still not be filtered, sorted by or picked.
+        self::assertFalse($access->canFilter('internal', true));
+        self::assertFalse($access->canSort('internal', true));
+        self::assertFalse($access->canSelect('internal', true));
+        self::assertFalse($access->canSelect('internal', false));
+    }
+
+    #[Test]
+    public function any_data_field_a_column_can_show_is_selectable_whatever_its_filter(): void
+    {
+        $access = $this->access(['title']);
+
+        // `notes` is `filter: false`, `year` has a filter: both can be columns for a caller who may read.
+        self::assertTrue($access->canSelect('notes', true));
+        self::assertTrue($access->canSelect('year', true));
+        self::assertFalse($access->canSelect('notes', false));
+        // Media, editors, containers and secrets can not.
+        foreach (['photo', 'pin', 'otp', 'internal', 'header.reset', 'bogus'] as $name) {
+            self::assertFalse($access->canSelect($name, true), $name);
+        }
+        foreach (['markdown', 'editor', 'list', 'array', 'password', '2fa_secret', 'file', 'avatar', 'elements', 'key-value'] as $type) {
+            self::assertContains($type, FieldAccess::NO_COLUMN_TYPES, $type);
+        }
+    }
+
+    #[Test]
+    public function a_detail_relation_key_can_be_matched_exactly_whatever_its_type_or_filter(): void
+    {
+        $access = $this->access(['title'], ['notes', 'photo', 'internal', 'pin', 'Reset', 'bogus']);
+
+        // `notes` has `filter: false`, `photo` is a file field, `bogus` has no field at all.
+        foreach (['notes', 'photo', 'bogus'] as $name) {
+            self::assertFalse($access->canFilter($name, false), $name);
+            self::assertTrue($access->canFilterExact($name), $name);
+        }
+        // A blocked field is never opened by a relation, nor is a field no relation names.
+        foreach (['internal', 'pin', 'Reset', 'year', 'title', 'length(x)'] as $name) {
+            self::assertFalse($access->canFilterExact($name), $name);
+        }
+    }
+
+    #[Test]
+    public function fields_inside_a_list_field_are_known_and_removed(): void
+    {
+        $access = $this->access(['title'], [], [
+            'connections' => ['type' => 'list'],
+            'connections.name' => ['type' => 'text'],
+            'connections.api_key' => ['type' => 'password'],
+            'connections.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
+            'connections.nested' => ['type' => 'list'],
+            'connections.nested.token' => ['type' => '2fa_secret'],
+            'tabs' => ['type' => 'tabs'],
+            'header' => ['type' => '_parent'],
+        ]);
+
+        self::assertEqualsCanonicalizing(
+            ['pin', 'otp', 'internal', 'header.reset', 'connections.*.api_key', 'connections.*.cost', 'connections.*.nested.*.token'],
+            $access->excludedFromExport(),
+        );
+
+        $row = [
+            'title' => 'Hub',
+            'connections' => [
+                ['name' => 'a', 'api_key' => 'k1', 'cost' => 3, 'nested' => [['token' => 't', 'x' => 1], ['token' => 'u']]],
+                ['name' => 'b', 'api_key' => 'k2'],
+            ],
+        ];
+        $expected = ['title' => 'Hub', 'connections' => [['name' => 'a', 'nested' => [['x' => 1], []]], ['name' => 'b']]];
+        self::assertSame($expected, $access->stripRow($row));
+
+        // A column that holds the list is stripped the same way, and a plain value is left alone.
+        self::assertSame($expected['connections'], $access->stripColumnValue('connections', $row['connections']));
+        self::assertSame('x', $access->stripColumnValue('connections', 'x'));
+        self::assertSame(['ok' => 1], $access->stripColumnValue('header', ['reset' => 'r', 'ok' => 1]));
+    }
+
+    #[Test]
+    public function a_container_that_holds_a_secret_field_is_not_filtered_or_sorted(): void
+    {
+        $access = $this->access(['title', 'header']);
+
+        self::assertFalse($access->canFilter('header', true));
+        self::assertFalse($access->canSort('header', true));
+        self::assertTrue($access->canSelect('header', false));
+    }
+
+    #[Test]
+    public function forbidden_names_do_not_depend_on_case(): void
+    {
+        foreach (['Password', 'HASHED_PASSWORD', 'Twofa_Secret', 'profile.Reset', 'a.ACTIVATION_token.b'] as $name) {
+            self::assertTrue(FieldAccess::isForbiddenName($name), $name);
+        }
+
+        $access = $this->access();
+        $row = $access->stripRow(['Title' => 'x', 'Twofa_Secret' => 'A', 'profile' => ['Password' => 'p', 'RESET' => 'r', 'ok' => 1]]);
+        self::assertSame(['Title' => 'x', 'profile' => ['ok' => 1]], $row);
+        self::assertFalse($access->canFilter('Twofa_Secret', true));
+        self::assertFalse($access->canSort('Hashed_Password', true));
     }
 }

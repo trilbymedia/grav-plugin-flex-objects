@@ -37,20 +37,33 @@ final class FieldAccess
     /** Names of credentials and one-time tokens on accounts. */
     private const FORBIDDEN_NAMES = ['password', 'hashed_password', 'twofa_secret', 'reset', 'activation_token'];
 
+    /** Field types that can not be a list column: files, editors, containers of other fields and secrets. */
+    public const NO_COLUMN_TYPES = [
+        'file', 'avatar', 'pagemedia', 'filepicker', 'pagemediaselect', 'media', 'markdown', 'editor', 'frontmatter',
+        'list', 'array', 'elements', 'key-value', 'password', '2fa_secret', 'ignore', 'value',
+    ];
+
+    /** Field types that only group other fields. */
+    private const CONTAINER_TYPES = ['tabs', 'tab', 'section', 'fieldset', 'columns', 'column', 'conditional', 'element'];
+
     /** @var list<string>|null */
     private static ?array $forbidden = null;
 
     /**
      * @param array<string, string> $kinds Filterable data fields (name => filter kind), without secret or hidden ones.
      * @param list<string> $listColumns The `admin.list.fields` names.
-     * @param array<string, true> $secret Data fields of a secret type.
-     * @param array<string, true> $hidden Data fields the current user's `security@` rules take away.
+     * @param array<string, true> $secret Data paths of a secret type. A path inside a `list` field has a `*` for the entry.
+     * @param array<string, true> $hidden Data paths the current user's `security@` rules take away.
+     * @param array<string, true> $selectable Data fields that can be a list column (not secret, hidden or of a type no column can show).
+     * @param array<string, true> $relationKeys Fields another directory's `admin.list.detail` matches its rows by.
      */
     public function __construct(
         private readonly array $kinds,
         private readonly array $listColumns,
         private readonly array $secret = [],
         private readonly array $hidden = [],
+        private readonly array $selectable = [],
+        private readonly array $relationKeys = [],
     ) {
     }
 
@@ -85,19 +98,19 @@ final class FieldAccess
                     // The constant does not exist in this Grav.
                 }
             }
-            self::$forbidden = array_values(array_unique($names));
+            self::$forbidden = array_values(array_unique(array_map('strtolower', $names)));
         }
 
         return self::$forbidden;
     }
 
     /**
-     * Whether any part of a dotted name is a forbidden one: `password`, `profile.reset`, `a.password.b`.
+     * Whether any part of a dotted name is a forbidden one: `password`, `profile.reset`, `a.password.b`. Case does not matter.
      */
     public static function isForbiddenName(string $name): bool
     {
         foreach (explode('.', $name) as $part) {
-            if (in_array($part, self::forbiddenNames(), true)) {
+            if (in_array(strtolower($part), self::forbiddenNames(), true)) {
                 return true;
             }
         }
@@ -130,8 +143,11 @@ final class FieldAccess
      * @param list<array<string, mixed>> $described {@see DirectoryFields::describe()}, before any field is blocked.
      * @param callable(string): ?array<string, mixed> $schemaItem The initialised schema item of a field, or null.
      * @param list<string> $listColumns
+     * @param array<array-key, mixed> $schemaItems Every item of the initialised schema, by dotted name. The fields
+     *                                             inside a `list` field are only known from here.
+     * @param list<string> $relationKeys Fields another directory's `admin.list.detail` matches its rows by.
      */
-    public static function fromBlueprint(array $flat, array $described, callable $schemaItem, array $listColumns): self
+    public static function fromBlueprint(array $flat, array $described, callable $schemaItem, array $listColumns, array $schemaItems = [], array $relationKeys = []): self
     {
         $secret = [];
         $hidden = [];
@@ -145,15 +161,65 @@ final class FieldAccess
             }
         }
 
-        $kinds = [];
-        foreach ($described as $entry) {
-            $name = (string) ($entry['name'] ?? '');
-            if ($name !== '' && is_string($entry['filter'] ?? null) && !isset($secret[$name]) && !isset($hidden[$name])) {
-                $kinds[$name] = $entry['filter'];
+        // Fields the flattened list has no entry for: the ones inside a `list` field. Their data path has a `*` for
+        // every entry of the list.
+        foreach ($schemaItems as $name => $item) {
+            $name = (string) $name;
+            if ($name === '' || !is_array($item) || isset($flat[$name])) {
+                continue;
+            }
+            $type = is_string($item['type'] ?? null) ? $item['type'] : 'text';
+            if (str_starts_with($type, '_') || in_array($type, self::CONTAINER_TYPES, true)) {
+                continue;
+            }
+            $path = self::dataPath($name, $schemaItems);
+            if (in_array($type, self::SECRET_TYPES, true) || self::isForbiddenName($path)) {
+                $secret[$path] = true;
+            } elseif (self::isHiddenField($item)) {
+                $hidden[$path] = true;
             }
         }
 
-        return new self($kinds, $listColumns, $secret, $hidden);
+        $kinds = [];
+        $selectable = [];
+        foreach ($described as $entry) {
+            $name = (string) ($entry['name'] ?? '');
+            if ($name === '' || isset($secret[$name]) || isset($hidden[$name])) {
+                continue;
+            }
+            if (is_string($entry['filter'] ?? null)) {
+                $kinds[$name] = $entry['filter'];
+            }
+            // Whether the column chooser may offer it does not depend on `filter: false`.
+            if (!in_array((string) ($entry['type'] ?? 'text'), self::NO_COLUMN_TYPES, true)) {
+                $selectable[$name] = true;
+            }
+        }
+
+        return new self($kinds, $listColumns, $secret, $hidden, $selectable, array_fill_keys($relationKeys, true));
+    }
+
+    /**
+     * The data path of a schema item: a `*` stands for the entries of every `list` field above it.
+     *
+     * @param array<array-key, mixed> $items
+     */
+    private static function dataPath(string $name, array $items): string
+    {
+        $parts = explode('.', $name);
+        $last = count($parts) - 1;
+        $path = [];
+        $prefix = '';
+        foreach ($parts as $i => $part) {
+            $path[] = $part;
+            $prefix = $prefix === '' ? $part : $prefix . '.' . $part;
+            $item = $items[$prefix] ?? null;
+            if ($i < $last && is_array($item) && ($item['type'] ?? null) === 'list' && $parts[$i + 1] !== '*') {
+                $path[] = '*';
+            }
+        }
+
+        return implode('.', $path);
     }
 
     /**
@@ -195,6 +261,15 @@ final class FieldAccess
     }
 
     /**
+     * Whether the field may be matched exactly, whatever its type, `filter: false` or the caller's rights: another
+     * directory's `admin.list.detail` finds the rows of a parent row by it. Never for a blocked field.
+     */
+    public function canFilterExact(string $name): bool
+    {
+        return isset($this->relationKeys[$name]) && self::isPlainName($name) && !$this->isBlocked($name);
+    }
+
+    /**
      * @param bool $mayRead The caller has `read`. Without it only the list columns, the key and the timestamps can be
      *                      sorted by.
      */
@@ -208,20 +283,31 @@ final class FieldAccess
     }
 
     /**
-     * Whether a list column may be asked for with `fields=`; a column outside `admin.list.fields` also takes `read`.
+     * Whether a list column may be asked for with `fields=`: any data field a column can show, or a configured list
+     * column; a field outside `admin.list.fields` also takes `read`. Never a secret, hidden or forbidden one.
      */
     public function canSelect(string $name, bool $mayRead): bool
     {
         if ($this->isListColumn($name)) {
-            return $this->isAllowed($name);
+            // A column that holds a secret field is fine: the value is returned without it.
+            return self::isPlainName($name) && !$this->isBlocked($name);
         }
 
-        return $mayRead && isset($this->kinds[$name]);
+        return $mayRead && isset($this->selectable[$name]) && !$this->isBlocked($name);
     }
 
     public function isListColumn(string $name): bool
     {
         return in_array($name, $this->listColumns, true);
+    }
+
+    /**
+     * Whether a field's value must never be read through the list endpoints: a forbidden name, a secret field or
+     * one the user's `security@` rules take away.
+     */
+    public function isBlocked(string $name): bool
+    {
+        return self::isForbiddenName($name) || isset($this->secret[$name]) || isset($this->hidden[$name]);
     }
 
     /**
@@ -243,15 +329,46 @@ final class FieldAccess
     public function stripRow(array $row): array
     {
         foreach ($this->excludedFromExport() as $path) {
-            self::unsetPath($row, explode('.', $path));
+            self::unsetPath($row, explode('.', (string) $path));
         }
 
         return self::stripForbidden($row);
     }
 
+    /**
+     * A list column's value without the secret and hidden fields inside it (the column of a field that holds other
+     * fields, such as a `list`).
+     */
+    public function stripColumnValue(string $column, mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        $parts = explode('.', $column);
+        $row = [];
+        $node = &$row;
+        foreach ($parts as $part) {
+            $node[$part] = [];
+            $node = &$node[$part];
+        }
+        $node = $value;
+        unset($node);
+
+        $row = $this->stripRow($row);
+        foreach ($parts as $part) {
+            if (!is_array($row) || !array_key_exists($part, $row)) {
+                return [];
+            }
+            $row = $row[$part];
+        }
+
+        return $row;
+    }
+
     private function isAllowed(string $name): bool
     {
-        if (!self::isPlainName($name) || self::isForbiddenName($name) || isset($this->secret[$name])) {
+        if (!self::isPlainName($name) || $this->isBlocked($name) || $this->holdsBlocked($name)) {
             return false;
         }
 
@@ -259,13 +376,43 @@ final class FieldAccess
     }
 
     /**
-     * @param array<string, mixed> $data
-     * @param list<string> $path
+     * Whether a secret or hidden field sits below the name: sorting or filtering the container would compare it.
+     */
+    private function holdsBlocked(string $name): bool
+    {
+        foreach ([$this->secret, $this->hidden] as $paths) {
+            foreach ($paths as $path => $_) {
+                if (str_starts_with((string) $path, $name . '.')) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     * @param list<string> $path A `*` stands for every entry at that level.
      */
     private static function unsetPath(array &$data, array $path): void
     {
         $head = array_shift($path);
-        if ($head === null || !array_key_exists($head, $data)) {
+        if ($head === null) {
+            return;
+        }
+        if ($head === '*') {
+            foreach (array_keys($data) as $key) {
+                if ($path === []) {
+                    unset($data[$key]);
+                } elseif (is_array($data[$key])) {
+                    self::unsetPath($data[$key], $path);
+                }
+            }
+
+            return;
+        }
+        if (!array_key_exists($head, $data)) {
             return;
         }
         if ($path === []) {
@@ -285,7 +432,7 @@ final class FieldAccess
     private static function stripForbidden(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && in_array($key, self::forbiddenNames(), true)) {
+            if (is_string($key) && in_array(strtolower($key), self::forbiddenNames(), true)) {
                 unset($data[$key]);
             } elseif (is_array($value)) {
                 $data[$key] = self::stripForbidden($value);
