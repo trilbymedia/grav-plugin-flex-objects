@@ -2,131 +2,41 @@ title: Contacts
 description: Simple contact directory with tags.
 type: flex-objects
 
-# Flex Configuration
+# Short form: Grav fills in storage, list columns, search, menu and routes from the
+# fields below. Run `bin/plugin flex-objects doctor contacts` to check the result.
+icon: address-card
+# Heading of the edit screen.
+label: "{{ object.last_name ?? 'Last' }}, {{ object.first_name ?? 'First Name' }}"
+# Offer CSV, JSON and YAML downloads of the directory.
+export: true
+
 config:
-  # Administration Configuration
   admin:
-    # Admin router (optional)
-    router:
-      path: '/contacts'
-
-    # Admin menu (optional)
-    menu:
-      list:
-        route: '/contacts'
-        title: Contacts
-        icon: fa-address-card
-        # Authorization to collection admin
-        authorize: ['admin.contacts.list', 'admin.super']
-        # Priority -10 .. 10 (highest goes up)
-        priority: 2
-
-    # Admin template type / folder
-    template: default
-
-    # Permissions
+    # Declared permissions, so grants given before 2.0 keep working. Without this
+    # block the directory would get a generated `flex.contacts` group instead.
     permissions:
-      # Primary permissions
       admin.contacts:
         type: crudpl
         label: Contacts
       api.contacts:
         type: crudpl
         label: Contacts API
+    # The rest of the sidebar entry (route, title, icon, authorize) is filled in.
+    menu:
+      list:
+        priority: 2
 
-    # List view
-    list:
-      title: name
-      fields:
-        published:
-          field:
-            type: toggle
-            label: Publ
-          width: 8
-        last_name:
-          link: edit
-        first_name:
-          link: edit
-        email:
-        website:
-        tags:
+  # Set `site.shortcode: false` to keep the [flex-objects] shortcode from rendering
+  # this directory unless the viewer is authorized to list it.
+  # site:
+  #   shortcode: true
 
-    # Edit View
-    edit:
-      title:
-        template: '{{ object.last_name ?? ''Last'' }}, {{ object.first_name ?? ''First Name'' }}'
-
-    # Preview View
-    preview:
-      enabled: false
-      route:
-        #template: '/plugins/flex-objects/directory:contacts'
-
-    # Data Export
-    export:
-      enabled: true
-      method: 'jsonSerialize'
-      formatter:
-        class: 'Grav\Framework\File\Formatter\YamlFormatter'
-      filename: 'contacts'
-
-  # Site Configuration
-  site:
-    # Controls whether the [flex-objects] shortcode may render this directory on the
-    # frontend. An ordinary content directory like this one is renderable by default;
-    # set this to false to keep it out of page content unless the viewer is authorized
-    # to list it. Directories hidden from the site (accounts, groups, pages) work the
-    # other way round: private unless this is set to true.
-    # shortcode: true
-
-    # These are template NAMES handed to Twig, not folders: Twig resolves them
-    # against the directories it already searches (your theme, then the plugin's
-    # `extra_site_twig_path` roots, then this plugin's own `templates/`, then core).
-    # A Grav stream such as `config://...` or `user://...` will NOT work here.
-    # To keep your templates outside the plugin — a plugin update deletes the whole
-    # plugin folder — put them in your theme's `templates/flex/...`, or in
-    # `user/templates/flex/...` and leave these patterns as they are.
-    templates:
-      collection:
-        # Template names looked up for collections of objects
-        paths:
-          - 'flex/{TYPE}/collection/{LAYOUT}{EXT}'
-      object:
-        # Template names looked up for individual objects
-        paths:
-          - 'flex/{TYPE}/object/{LAYOUT}{EXT}'
-      defaults:
-        # Default template {TYPE}; overridden by filename of this blueprint if template folder exists
-        type: contacts
-        # Default template {LAYOUT}; can be overridden in render calls (usually Twig in templates)
-        layout: default
-
-  # Data Configuration
   data:
-    # Object class to be used, allowing custom methods for the object
-    object: 'Grav\Common\Flex\Types\Generic\GenericObject'
-    # Collection class to be used, allowing custom methods for the collections
-    collection: 'Grav\Common\Flex\Types\Generic\GenericCollection'
-    # Index class to be used, works as a quick database-like lookup index
-    index: 'Grav\Common\Flex\Types\Generic\GenericIndex'
-    storage:
-      # Storage class, use single file storage (does not support images and assets)
-      class: 'Grav\Framework\Flex\Storage\SimpleStorage'
-      options:
-        formatter:
-          # File formatter class, in this case the file is stored in markdown
-          class: 'Grav\Framework\File\Formatter\JsonFormatter'
-        # JSON file where all the objects will be stored
-        folder: user-data://flex-objects/contacts.json
+    # One JSON file holds every contact (the default for the short form).
+    storage: user-data://flex-objects/contacts.json
     search:
-      # Search options
       options:
         contains: 1
-      # Fields to be searched
-      fields:
-        - last_name
-        - first_name
-        - email
 
 form:
   validation: loose
@@ -143,28 +53,36 @@ form:
       validate:
         type: bool
         required: true
+      list: { width: 8, label: Publ }
 
     last_name:
       type: text
       label: Last Name
       validate:
         required: true
+      list: link
+      search: true
 
     first_name:
       type: text
       label: First Name
       validate:
         required: true
+      list: link
+      search: true
 
     email:
       type: email
       label: Email Address
       validate:
         required: true
+      list: true
+      search: true
 
     website:
       type: url
       label: Website URL
+      list: true
 
     tags:
       type: selectize
@@ -173,3 +91,4 @@ form:
       classes: fancy
       validate:
         type: commalist
+      list: true

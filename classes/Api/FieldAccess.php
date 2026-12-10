@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Grav\Plugin\FlexObjects\Api;
 
+use function array_is_list;
 use function array_key_exists;
 use function array_slice;
 use function in_array;
@@ -11,22 +12,22 @@ use function is_array;
 use function is_string;
 
 /**
- * Which fields of a Flex directory one caller may filter on, sort by or get back. Two rules:
+ * Which fields of a Flex directory one caller may filter on, sort by, pick as columns or get back. Two rules:
  *
- *  1. Filters and sort take only a declared scalar leaf: a dotted path the blueprint declares as a data field that
- *     holds no other fields (not a `list`, `array`, `elements`, `key-value` or `_` type, nothing declared below it,
- *     not inside a `list`), plus the key and, for sorting, the {@see SORT_PROPERTIES}. Anything else is ignored.
- *  2. A path is blocked when one of its parts is a forbidden name (any case), or when it is, or lies under, a
+ *  1. Filters and sort take only a **declared scalar leaf**: a dotted path the blueprint declares as a data field
+ *     that holds no other fields (not a `list`, `array`, `elements`, `key-value` or `_` type, nothing declared below
+ *     it, not inside a `list`), plus the key and, for sorting, the {@see SORT_PROPERTIES}. Anything else is ignored.
+ *  2. A path is **blocked** when one of its parts is a forbidden name (any case), or when it is, or lies under, a
  *     password / 2fa_secret field or a field whose `security@` rule (its own or one of the fields around it) the
- *     caller does not pass. A `*` (an entry of a `list` or an `array: true` field) matches any one part or none, so
- *     `connections.*.api_key` blocks `connections.0.api_key` and `connections.api_key`. Blocked paths are never
- *     filtered, sorted or returned, and every array that is returned is stripped with the same matcher, one stored
- *     key per part.
+ *     caller does not pass. One matcher decides "is or lies under", part by part, where a `*` (an entry of a `list`
+ *     or an `array: true` field) matches any one part or none, so `connections.*.api_key` blocks
+ *     `connections.0.api_key` and `connections.api_key`. Blocked paths are never filtered, sorted, picked or
+ *     returned, and every array that is returned is stripped with the same matcher, one stored key per part.
  *
  * `validate.ignore` (from `flex-ignore@`, `scope@` and the like) is about saving, not reading, so it blocks nothing.
  * The paths are named the way core's BlueprintSchema names them, plus the names Admin2 stores inside list entries.
  * A list column or a detail relation key the blueprint does not declare at all is a leaf too. A caller without
- * `read` is held to the directory's list columns. When the blueprint's fields can not be read the allowlist fails
+ * `read` is held to the directory's list columns. When the blueprint can not be initialised the allowlist fails
  * closed ({@see failed()}).
  */
 final class FieldAccess
@@ -36,6 +37,12 @@ final class FieldAccess
 
     /** Object properties a list may be sorted by besides its fields. */
     public const SORT_PROPERTIES = ['key', 'storage_key', 'storage_timestamp', 'updated_timestamp', 'created_timestamp'];
+
+    /** Field types that can not be a list column: files, editors, containers of other fields and secrets. */
+    public const NO_COLUMN_TYPES = [
+        'file', 'avatar', 'pagemedia', 'filepicker', 'pagemediaselect', 'media', 'markdown', 'editor', 'frontmatter',
+        'list', 'array', 'elements', 'key-value', 'password', '2fa_secret', 'ignore', 'value',
+    ];
 
     /** Names of credentials and one-time tokens on accounts. */
     private const FORBIDDEN_NAMES = ['password', 'hashed_password', 'twofa_secret', 'reset', 'activation_token'];
@@ -53,51 +60,75 @@ final class FieldAccess
     private static ?array $forbidden = null;
 
     /**
-     * @param array<string, true> $leaves Declared scalar leaves.
+     * @param array<string, string|null> $leaves Declared scalar leaves, path => filter kind (null: none).
      * @param list<string> $listColumns The `admin.list.fields` names.
      * @param list<string> $blocked Paths of secret and hidden fields; a `*` stands for the entries of a `list`.
+     * @param array<string, true> $selectable Fields a caller with `read` may pick as a column.
      * @param array<string, true> $relationKeys Fields another directory's `admin.list.detail` matches its rows by.
-     * @param bool $failed The blueprint's fields could not be read: no array value is returned.
-     * @param bool $blind Nothing about the fields is known: everything but the key is blocked.
+     * @param bool $failed The blueprint could not be initialised: no array value is returned.
+     * @param bool $blind Not even the blueprint's fields could be read: everything but the key is blocked.
+     * @param array<string, true> $booleans Leaves whose field type stores a yes/no value, whatever their `filter`.
+     * @param list<string> $writeBlocked Paths of fields whose `security@` rule the caller fails: never written for it.
      */
     private function __construct(
         private readonly array $leaves,
         private readonly array $listColumns,
         private readonly array $blocked = [],
+        private readonly array $selectable = [],
         private readonly array $relationKeys = [],
         private readonly bool $failed = false,
         private readonly bool $blind = false,
+        private readonly array $booleans = [],
+        private readonly array $writeBlocked = [],
     ) {
     }
 
     /**
-     * The allowlist of a directory, from the form fields of its blueprint as the YAML declares them.
+     * The allowlist of a directory, from the form fields of its blueprint as the YAML declares them (not initialised,
+     * so nothing a `data-options@` or `flex-ignore@` call does changes it).
      *
      * @param array<array-key, mixed> $fields The blueprint's `fields()`.
+     * @param list<array<string, mixed>> $described {@see DirectoryFields::describe()} of the initialised fields.
      * @param list<string> $listColumns
      * @param list<string> $relationKeys
      * @param (callable(mixed): bool)|null $mayAccess Whether the caller passes a `security@` rule; null: nobody does.
      */
-    public static function fromFields(array $fields, array $listColumns, array $relationKeys = [], ?callable $mayAccess = null): self
+    public static function fromFields(array $fields, array $described, array $listColumns, array $relationKeys = [], ?callable $mayAccess = null): self
     {
-        [$blocked, $leaves, $declared] = self::analyse($fields, $mayAccess);
+        [$blocked, $leaves, $declared, $writeBlocked] = self::analyse($fields, $mayAccess);
+        $leaves = array_fill_keys(array_keys($leaves), null);
+
+        $selectable = [];
+        $booleans = [];
+        foreach ($described as $entry) {
+            $name = (string) ($entry['name'] ?? '');
+            if (array_key_exists($name, $leaves) && is_string($entry['filter'] ?? null)) {
+                $leaves[$name] = $entry['filter'];
+            }
+            if (array_key_exists($name, $leaves) && DirectoryFields::filterKind((string) ($entry['type'] ?? 'text'), [], true) === 'boolean') {
+                $booleans[$name] = true;
+            }
+            if ($name !== '' && !in_array((string) ($entry['type'] ?? 'text'), self::NO_COLUMN_TYPES, true)) {
+                $selectable[$name] = true;
+            }
+        }
 
         // A list column or a relation key the blueprint does not declare (nothing at, above or below it) is read from
         // the stored data as it is: a leaf, whose array values never match or sort.
         foreach (array_merge($listColumns, $relationKeys) as $name) {
-            if (!isset($leaves[$name]) && self::isPlainName($name) && !self::isDeclared($name, $declared)) {
-                $leaves[$name] = true;
+            if (!array_key_exists($name, $leaves) && self::isPlainName($name) && !self::isDeclared($name, $declared)) {
+                $leaves[$name] = null;
             }
         }
 
-        return new self($leaves, $listColumns, $blocked, array_fill_keys($relationKeys, true));
+        return new self($leaves, $listColumns, $blocked, $selectable, array_fill_keys($relationKeys, true), booleans: $booleans, writeBlocked: $writeBlocked);
     }
 
     /**
-     * The allowlist when the blueprint is unusable: filters and sort take the configured list columns that are plain
-     * names, and nothing but a list column's scalar value is returned. The blocked paths come from the fields as
-     * declared, where every `security@` rule counts as one the caller fails. Without even those fields, everything
-     * but the key is blocked.
+     * The allowlist when the blueprint can not be initialised: filters, sort and `fields=` take the configured list
+     * columns that are plain names, and nothing but a list column's scalar value is returned. The blocked paths come
+     * from the fields as declared, where every `security@` rule counts as one the caller fails. Without even those
+     * fields, everything but the key is blocked.
      *
      * @param list<string> $listColumns
      * @param array<array-key, mixed>|null $fields The blueprint's `fields()`, or null when they can not be read.
@@ -108,20 +139,38 @@ final class FieldAccess
         if ($fields !== null) {
             foreach ($listColumns as $name) {
                 if (self::isPlainName($name)) {
-                    $leaves[$name] = true;
+                    $leaves[$name] = null;
                 }
             }
         }
 
-        return new self($leaves, $listColumns, $fields !== null ? self::analyse($fields, null)[0] : [], failed: true, blind: $fields === null);
+        $analysed = $fields !== null ? self::analyse($fields, null) : [[], [], [], []];
+
+        return new self($leaves, $listColumns, $analysed[0], failed: true, blind: $fields === null, writeBlocked: $analysed[3]);
     }
 
     /**
-     * The same allowlist held to the list columns, for the account and group directories.
+     * The same allowlist held to the list columns, for the account and group directories: no other field, and no
+     * detail relation, opens a filter or a sort there. The fields in `$keep` (their relation fields, which a group's
+     * members panel filters by) stay as they are, still blocked where a rule blocks them.
+     *
+     * @param list<string> $keep
      */
-    public function onlyListColumns(): self
+    public function onlyListColumns(array $keep = []): self
     {
-        return new self(array_intersect_key($this->leaves, array_fill_keys($this->listColumns, true)), $this->listColumns, $this->blocked, [], $this->failed, $this->blind);
+        $columns = array_fill_keys([...$this->listColumns, ...$keep], true);
+
+        return new self(
+            array_intersect_key($this->leaves, $columns),
+            $this->listColumns,
+            $this->blocked,
+            array_intersect_key($this->selectable, $columns),
+            [],
+            $this->failed,
+            $this->blind,
+            array_intersect_key($this->booleans, $columns),
+            $this->writeBlocked,
+        );
     }
 
     /**
@@ -133,8 +182,8 @@ final class FieldAccess
     }
 
     /**
-     * Names that are never filtered, sorted or returned: the account credentials and tokens, plus whatever Grav's
-     * account class calls a secret field.
+     * Names that are never readable through the list endpoints: the account credentials and tokens, plus whatever
+     * Grav's account class calls a secret field.
      *
      * @return list<string>
      */
@@ -150,7 +199,7 @@ final class FieldAccess
                         $names = array_merge($names, array_filter($constant, 'is_string'));
                     }
                 } catch (\ReflectionException $e) {
-                    // This Grav has no such constant.
+                    // The constant does not exist in this Grav.
                 }
             }
             self::$forbidden = array_values(array_unique(array_map('strtolower', $names)));
@@ -178,7 +227,7 @@ final class FieldAccess
      */
     public static function isPlainName(string $name): bool
     {
-        return preg_match('/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/', $name) === 1;
+        return preg_match('/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/D', $name) === 1;
     }
 
     /**
@@ -215,6 +264,23 @@ final class FieldAccess
         return false;
     }
 
+    /**
+     * Filter kind of a field, or null when it has none.
+     */
+    public function kind(string $name): ?string
+    {
+        return $this->leaves[$name] ?? null;
+    }
+
+    /**
+     * Whether the field's type stores a yes/no value, so `0`/`no` match a stored false and an empty value. Follows the
+     * type, not `filter`: a list column with `filter: false` is still matched as database storage matches it.
+     */
+    public function isBoolean(string $name): bool
+    {
+        return isset($this->booleans[$name]);
+    }
+
     public function isListColumn(string $name): bool
     {
         return in_array($name, $this->listColumns, true);
@@ -229,7 +295,7 @@ final class FieldAccess
     }
 
     /**
-     * Whether the field may be matched exactly, whatever the caller's rights: another directory's
+     * Whether the field may be matched exactly, whatever its filter or the caller's rights: another directory's
      * `admin.list.detail` finds the rows of a parent row by it. Still a declared scalar leaf that is not blocked.
      */
     public function canFilterExact(string $name): bool
@@ -244,6 +310,41 @@ final class FieldAccess
     public function canSort(string $name, bool $mayRead): bool
     {
         return in_array($name, self::SORT_PROPERTIES, true) || $this->allows($name, $mayRead);
+    }
+
+    /**
+     * Whether `fields=` may ask for a column: a configured list column, or for a caller with `read` any data field
+     * a column can show. Never a blocked one.
+     */
+    public function canSelect(string $name, bool $mayRead): bool
+    {
+        if (!self::isPlainName($name) || $this->isBlocked($name)) {
+            return false;
+        }
+
+        return $this->isListColumn($name) || ($mayRead && isset($this->selectable[$name]));
+    }
+
+    /**
+     * `filter` and `sortable` of a described field as the metadata reports them: both are off unless the caller can
+     * actually filter and sort by the field. A blocked field also loses its `options` and `relation`.
+     *
+     * @param array<string, mixed> $entry
+     * @return array<string, mixed>
+     */
+    public function restrictEntry(array $entry, bool $mayRead): array
+    {
+        $name = (string) ($entry['name'] ?? '');
+        if (!$this->allows($name, $mayRead)) {
+            $entry['filter'] = null;
+            $entry['sortable'] = false;
+        }
+        if ($this->isBlocked($name)) {
+            // The options of a field the caller can't read are values it can't read either.
+            unset($entry['options'], $entry['relation']);
+        }
+
+        return $entry;
     }
 
     /**
@@ -293,11 +394,265 @@ final class FieldAccess
     }
 
     /**
-     * A declared scalar leaf that is not blocked, and a list column for a caller without `read`.
+     * Whether the caller may not write a field: a `security@` rule (its own or one of the fields around it) closes it,
+     * as reading it is closed. A dotted name is a path, as an update reads it. Secret fields stay writable.
+     */
+    public function isWriteBlocked(string $path): bool
+    {
+        return $this->isWriteBlockedParts(explode('.', $path));
+    }
+
+    /**
+     * A create or update body as it may be written for this caller ({@see writeValue()} for each array in it).
+     *
+     * Fields the caller may not write are dropped, so writing is never wider than reading. Values the caller is not
+     * sent (secrets, fields it may not read) are kept where an array it sends back replaces the stored one: a map gets
+     * them back by key, a list entry from the stored entry it matches.
+     *
+     * @param array<array-key, mixed> $body
+     * @param array<array-key, mixed> $stored The object's stored data, empty for a new object.
+     * @return array<array-key, mixed>
+     * @throws FieldWriteConflict When a changed list holds hidden values and its entries can't be matched.
+     */
+    public function writable(array $body, array $stored = []): array
+    {
+        foreach ($body as $key => $value) {
+            // An update sets a dotted name as a nested path.
+            $parts = explode('.', (string) $key);
+            if ($this->isWriteBlockedParts($parts)) {
+                unset($body[$key]);
+            } elseif (is_array($value) && !$this->isBlockedParts($parts)) {
+                $old = self::valueAt($stored, $parts);
+                $body[$key] = $this->writeValue($value, is_array($old) ? $old : null, $parts);
+            }
+        }
+
+        return $body;
+    }
+
+    /**
+     * The values inside the arrays of a {@see writable()} body that the caller may not write, by their full dotted
+     * path. They can only be stored values the merge kept, and core's filter of the update drops them (a failed
+     * `security@` rule), so the caller puts them back after it.
+     *
+     * @param array<array-key, mixed> $body
+     * @return array<string, mixed>
+     */
+    public function keptValues(array $body): array
+    {
+        $kept = [];
+        foreach ($body as $key => $value) {
+            if (is_array($value)) {
+                $this->collectKept($value, explode('.', (string) $key), $kept);
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     * @param list<string> $parts
+     * @param array<string, mixed> $kept
+     */
+    private function collectKept(array $data, array $parts, array &$kept): void
+    {
+        foreach ($data as $key => $value) {
+            $path = [...$parts, (string) $key];
+            if ($this->isWriteBlockedParts($path)) {
+                $kept[implode('.', $path)] = $value;
+            } elseif (is_array($value)) {
+                $this->collectKept($value, $path, $kept);
+            }
+        }
+    }
+
+    /**
+     * One array of a write, merged with the stored one where the caller can not see all of it.
+     *
+     *  - Nothing in the stored array is hidden from the caller: the sent array, less what it may not write.
+     *  - The sent array is the stored one as the caller was shown it: the stored array, as it is.
+     *  - A map: the sent keys, and every hidden key of the stored map back (a secret the caller sends is its new value).
+     *  - A list: an entry that is a stored entry as shown takes that stored entry, so entries can be moved and removed.
+     *    When some sent entries match no stored entry, each stored entry with hidden values that matches no sent entry
+     *    is taken as edited in place: only when the list kept its length and the entry at its position matches no
+     *    stored entry either. Otherwise the write is refused.
+     *
+     * @param array<array-key, mixed> $sent
+     * @param array<array-key, mixed>|null $stored
+     * @param list<string> $parts The path of the array.
+     * @return array<array-key, mixed>
+     * @throws FieldWriteConflict
+     */
+    private function writeValue(array $sent, ?array $stored, array $parts): array
+    {
+        if ($stored === null) {
+            return $this->stripWrite($sent, $parts);
+        }
+        $shown = $this->strip($stored, $parts);
+        if ($shown === $stored) {
+            return $this->stripWrite($sent, $parts);
+        }
+        if ($sent == $shown) {
+            return $stored;
+        }
+
+        if (array_is_list($sent) && array_is_list($stored)) {
+            return $this->writeList($sent, $stored, $parts);
+        }
+
+        $result = [];
+        foreach ($sent as $key => $value) {
+            $path = [...$parts, (string) $key];
+            if ($this->isWriteBlockedParts($path)) {
+                continue;
+            }
+            if (is_array($value) && !$this->isBlockedParts($path)) {
+                $value = $this->writeValue($value, is_array($stored[$key] ?? null) ? $stored[$key] : null, $path);
+            }
+            $result[$key] = $value;
+        }
+        foreach ($stored as $key => $value) {
+            if (!array_key_exists($key, $result) && $this->isBlockedParts([...$parts, (string) $key])) {
+                $result[$key] = $value;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param list<mixed> $sent
+     * @param list<mixed> $stored
+     * @param list<string> $parts
+     * @return list<mixed>
+     * @throws FieldWriteConflict
+     */
+    private function writeList(array $sent, array $stored, array $parts): array
+    {
+        $shown = [];
+        foreach ($stored as $j => $entry) {
+            $shown[$j] = is_array($entry) ? $this->strip($entry, [...$parts, (string) $j]) : $entry;
+        }
+
+        // Entries sent as they were shown: the same position first, then any other.
+        $from = [];
+        $used = [];
+        foreach ($sent as $i => $entry) {
+            if (array_key_exists($i, $shown) && $entry == $shown[$i]) {
+                $from[$i] = $i;
+                $used[$i] = true;
+            }
+        }
+        foreach ($sent as $i => $entry) {
+            if (isset($from[$i])) {
+                continue;
+            }
+            foreach ($shown as $j => $view) {
+                if (!isset($used[$j]) && $entry == $view) {
+                    $from[$i] = $j;
+                    $used[$j] = true;
+                    break;
+                }
+            }
+        }
+
+        $hiddenLeft = [];
+        foreach ($stored as $j => $entry) {
+            if (!isset($used[$j]) && $shown[$j] !== $entry) {
+                $hiddenLeft[] = $j;
+            }
+        }
+        // Every sent entry is a stored one: the stored entries left over were removed, hidden values and all. Else
+        // each one left over must have been edited in place: same length, and the entry at its position matches no
+        // stored entry.
+        if (count($from) < count($sent)) {
+            foreach ($hiddenLeft as $j) {
+                if (count($sent) !== count($stored) || !array_key_exists($j, $sent) || isset($from[$j])) {
+                    throw new FieldWriteConflict(implode('.', $parts));
+                }
+            }
+        } else {
+            $hiddenLeft = [];
+        }
+
+        $result = [];
+        foreach ($sent as $i => $entry) {
+            if (isset($from[$i])) {
+                $result[] = $stored[$from[$i]];
+            } elseif (is_array($entry)) {
+                $result[] = $this->writeValue($entry, in_array($i, $hiddenLeft, true) && is_array($stored[$i]) ? $stored[$i] : null, [...$parts, (string) $i]);
+            } else {
+                $result[] = $entry;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * An array without the paths the caller may not write, at any depth.
+     *
+     * @param array<array-key, mixed> $data
+     * @param list<string> $parts
+     * @return array<array-key, mixed>
+     */
+    private function stripWrite(array $data, array $parts): array
+    {
+        foreach ($data as $key => $value) {
+            $path = [...$parts, ...explode('.', (string) $key)];
+            if ($this->isWriteBlockedParts($path)) {
+                unset($data[$key]);
+            } elseif (is_array($value)) {
+                $data[$key] = $this->stripWrite($value, $path);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param list<string> $parts
+     */
+    private function isWriteBlockedParts(array $parts): bool
+    {
+        if ($this->blind) {
+            return true;
+        }
+        $parts = array_map('strtolower', $parts);
+        foreach ($this->writeBlocked as $pattern) {
+            if (self::covers(explode('.', strtolower($pattern)), $parts)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     * @param list<string> $parts
+     */
+    private static function valueAt(array $data, array $parts): mixed
+    {
+        foreach ($parts as $part) {
+            if (!is_array($data) || !array_key_exists($part, $data)) {
+                return null;
+            }
+            $data = $data[$part];
+        }
+
+        return $data;
+    }
+
+    /**
+     * A declared scalar leaf that is not blocked, used as a filter or sort: one with a filter kind or a list column,
+     * and only a list column for a caller without `read`.
      */
     private function allows(string $name, bool $mayRead): bool
     {
-        return $this->isLeaf($name) && ($mayRead || $this->isListColumn($name));
+        return $this->isLeaf($name)
+            && ($this->isListColumn($name) || ($mayRead && $this->kind($name) !== null));
     }
 
     private function isLeaf(string $name): bool
@@ -306,11 +661,12 @@ final class FieldAccess
     }
 
     /**
-     * The blocked paths, the declared scalar leaves and every declared path of a form.
+     * The blocked paths, the declared scalar leaves, every declared path of a form and the paths a `security@` rule
+     * closes to writes.
      *
      * @param array<array-key, mixed> $fields
      * @param (callable(mixed): bool)|null $mayAccess
-     * @return array{0: list<string>, 1: array<string, true>, 2: list<string>}
+     * @return array{0: list<string>, 1: array<string, true>, 2: list<string>, 3: list<string>}
      */
     private static function analyse(array $fields, ?callable $mayAccess): array
     {
@@ -320,21 +676,26 @@ final class FieldAccess
         self::walk($fields, '', '', true, false, [], $records);
 
         $blocked = [];
+        $writeBlocked = [];
         $leaves = [];
         foreach ($records as [$path, $type, $guards, $inEntry, $holds]) {
-            $denied = in_array($type, self::SECRET_TYPES, true);
+            // A secret can be written (that is how it is set), never read. A failed `security@` rule closes both.
+            $refused = false;
             foreach ($guards as $rule) {
-                if ($denied) {
+                try {
+                    $refused = $mayAccess === null || !$mayAccess($rule);
+                } catch (\Throwable $e) {
+                    $refused = true;
+                }
+                if ($refused) {
                     break;
                 }
-                try {
-                    $denied = $mayAccess === null || !$mayAccess($rule);
-                } catch (\Throwable $e) {
-                    $denied = true;
-                }
             }
-            if ($denied) {
+            if ($refused || in_array($type, self::SECRET_TYPES, true)) {
                 $blocked[$path] = true;
+            }
+            if ($refused) {
+                $writeBlocked[$path] = true;
             }
             if (!$inEntry && !$holds && $type[0] !== '_' && !in_array($type, self::HOLDER_TYPES, true) && !in_array($type, self::FORM_TYPES, true)) {
                 $leaves[$path] = true;
@@ -349,7 +710,7 @@ final class FieldAccess
             }
         }
 
-        return [array_keys($blocked), $leaves, $declared];
+        return [array_keys($blocked), $leaves, $declared, array_keys($writeBlocked)];
     }
 
     /**

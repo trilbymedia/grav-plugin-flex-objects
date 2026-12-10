@@ -21,7 +21,8 @@ tools:
     title: List Flex directories
     description: >
       List the enabled Flex Objects directories the caller may list, with each
-      directory's title, list columns, field types and searchable fields. Start
+      directory's title, list columns, field types, searchable fields and
+      `storage` (`files` or `database`). Start
       here to learn the `type` values every other flex tool takes. The built-in
       pages, user-accounts and user-groups directories are not included; they
       have dedicated tools.
@@ -34,7 +35,13 @@ tools:
     description: >
       Return one Flex directory's metadata: title, description, list columns
       with their field types and option labels, edit and export configuration,
-      and searchable fields. Use get_blueprint for the full field definitions.
+      searchable fields, and `relations`: `forward` lists its relation fields
+      (the directory each points at) and `inverse` lists the relations of other
+      directories pointing at it, whose names list_related takes, and `trash`:
+      whether deleted objects go to a trash (`enabled`), for how many days
+      (`days`) and, for callers who may delete, how many entries it holds
+      (`count`), and `storage`: where its objects are kept (`type`: `files` or
+      `database`). Use get_blueprint for the full field definitions.
     method: GET
     path: /flex-objects/{type}/metadata
     permission: api.access
@@ -62,9 +69,12 @@ tools:
     title: List Flex objects
     description: >
       List the objects in a Flex directory with paging, full-text search, sorting
-      and exact-match filters. Each row carries `key` and the directory's
+      and filters. Each row carries `key` and the directory's
       configured list columns (or every field when the directory configures
-      none). Use get_object for one object with everything on it.
+      none), its display name in `__label`, and `__related`: for each relation
+      field, the key and label of the object (or objects) it points at. A
+      relation field filters by key, e.g. {"author": {"in": "tolkien,herbert"}}.
+      Use get_object for one object with everything on it.
     method: GET
     path: /flex-objects/{type}
     input:
@@ -78,20 +88,70 @@ tools:
         order: { type: string, enum: [asc, desc] }
         filters:
           type: object
-          description: "Exact-match filters, field name to value or to a list of accepted values, e.g. {\"published\": true}"
+          description: "Filters, field name to a value, a list of accepted values, or an object with eq, in, from, to or contains, e.g. {\"published\": true, \"year\": {\"from\": 1990}}"
           additionalProperties: true
+        keys: { type: string, description: "Comma-separated object keys: only these objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
 
   - name: get_object
     title: Get a Flex object
     description: >
-      Return one Flex object with every stored field, plus `key` and a read-only
-      `__meta` block (type, key, storage key and path).
+      Return one Flex object with every stored field, plus `key`, a read-only
+      `__meta` block (type, key, storage key and path), its display name in
+      `__label` and, in `__related`, the key and label of every object its
+      relation fields point at. `include` adds those objects themselves.
     method: GET
     path: /flex-objects/{type}/{key}
     input:
       type: object
       properties:
         type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+
+  - name: list_related
+    title: List related Flex objects
+    description: >
+      List the objects one relation of an object leads to, as the related
+      directory's own list (same columns, paging, search, sorting and filters).
+      `name` is a relation field of the object (forward: the objects it points
+      at, in stored order) or the name of a relation pointing at it from another
+      directory (inverse, e.g. an author's `books`), as get_directory lists
+      under `relations`.
+    method: GET
+    path: /flex-objects/{type}/{key}/related/{name}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type of the object, e.g. authors" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        name: { type: string, description: "Relation name: a relation field, or an inverse relation from get_directory" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string }
+        sort: { type: string }
+        order: { type: string, enum: [asc, desc] }
+        filters:
+          type: object
+          description: "Filters on the related directory's fields, as for list_objects"
+          additionalProperties: true
+
+  - name: get_references
+    title: Get what deleting a Flex object would change
+    description: >
+      Say what deleting an object would do to the objects that point at it,
+      without deleting anything: `blocked` when a relation with
+      `on_delete: restrict` still has objects pointing at it, the number of
+      other objects the delete would change (`writes`), and per relation its
+      `on_delete` (restrict blocks, nullify clears the field, cascade deletes
+      them too), a count and the first few objects. Use it to explain or
+      prepare a delete.
+    method: GET
+    path: /flex-objects/{type}/{key}/references
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. authors" }
         key: { type: string, description: "Object key, as returned by list_objects" }
 
   - name: create_object
@@ -139,8 +199,14 @@ tools:
   - name: delete_object
     title: Delete a Flex object
     description: >
-      Delete a Flex object and, for folder-stored directories, the media stored
-      with it. Returns nothing on success.
+      Delete a Flex object and the media stored with it. Returns nothing on
+      success. Relations decide what else happens: objects pointing at it are
+      cleared or deleted with it, and when some still block the delete it fails
+      with a 409 listing them (get_references says so beforehand). When the
+      directory has trash enabled (get_directory says so under `trash`), the
+      object and everything deleted with it go to the trash instead of being
+      removed for good: list_trash finds the entry, newest first, and
+      restore_trash brings it back.
     method: DELETE
     path: /flex-objects/{type}/{key}
     input:
@@ -148,6 +214,79 @@ tools:
       properties:
         type: { type: string, description: "Directory type, e.g. contacts" }
         key: { type: string, description: "Object key, as returned by list_objects" }
+
+  - name: batch_objects
+    title: Update or delete several Flex objects
+    description: >
+      Apply one action to up to 500 objects of a Flex directory. `update` sets
+      the fields in `data` on every listed object; `delete` removes them. Each
+      key is handled on its own, so the result lists every key with `ok` and an
+      `error` for the ones that failed, plus totals.
+    method: POST
+    path: /flex-objects/{type}/batch
+    annotations: { destructive: true }
+    input:
+      type: object
+      required: [type, action, keys]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        action: { type: string, enum: [update, delete] }
+        keys:
+          type: array
+          description: "Object keys, as returned by list_objects"
+          items: { type: string }
+        data:
+          type: object
+          description: "For update: the fields to set, named per the directory blueprint"
+          additionalProperties: true
+
+  - name: list_trash
+    title: List the trash of a Flex directory
+    description: >
+      List the entries in the trash of a Flex directory, newest first, with
+      paging and a search over their label or key. Each entry has its `id`,
+      the deleted object's `key` and `label`, when and by whom it was deleted,
+      and its `batch`: the objects deleted in the same action (a delete that
+      cascaded) share one batch, with `batch_size` entries and `batch_root`
+      naming the object the person actually deleted (null when the caller may
+      not list that object's directory). `meta.trash` gives the
+      directory's retention in days and the number of entries. Only
+      directories with trash enabled keep entries; the caller needs the delete
+      permission on the directory.
+    method: GET
+    path: /flex-objects/{type}/trash
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string, description: "Matches the entry's label or key" }
+
+  - name: restore_trash
+    title: Restore a Flex object from the trash
+    description: >
+      Bring a deleted object back from the trash, as it was when it was
+      deleted. By default the whole batch comes back with it: the objects that
+      were deleted along with it, and the references that the delete cleared
+      in other objects are set again when those fields are still empty. With
+      scope `entry` only this entry is restored. The result lists what was
+      `restored`, what was `relinked`, what was `skipped` (with a reason, such
+      as the field having a new value) and any relation keys that point at
+      objects that no longer exist (`dangling`). `failed` lists media or
+      re-links that could not be written; their entry stays in the trash and
+      restoring it again finishes the job. Fails with a 409 when an
+      object with the same key exists again (`flex_trash_conflict`); nothing
+      is restored then. `id` is an entry's id from list_trash.
+    method: POST
+    path: /flex-objects/{type}/trash/{id}/restore
+    input:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        id: { type: string, description: "Trash entry id, as returned by list_trash" }
+        scope: { type: string, enum: [batch, entry], default: batch, description: "batch restores everything deleted in the same action; entry restores only this object" }
 
   - name: list_media
     title: List a Flex object's media

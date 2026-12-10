@@ -4,6 +4,7 @@ PLUGIN_FLEX_OBJECTS:
 
   TITLE: Flex Objects
   TYPES_TITLE: Directories
+  COLLECTIONS: Collections
   AFTER_SAVE: After Save…
   LIST_INFO: "Displaying {from} to {to} out of {total} records"
   EMPTY_RESULT: The requested query returns no result
@@ -14,6 +15,27 @@ PLUGIN_FLEX_OBJECTS:
   CSV: "CSV"
   PARENTS: "Parents"
   NEW: "New"
+
+  DATABASE:
+    SECTION: "Database storage"
+    TYPE: "Database type"
+    TYPE_HELP: "The database behind directories that use <code>storage: database</code>. SQLite needs no setup. MySQL, MariaDB and PostgreSQL need the connection details below."
+    PREFIX: "Table prefix"
+    PREFIX_HELP: "Lower case letters, digits and underscores, starting with a letter and ending with an underscore (for example <code>flex_</code>). Two sites can share one database by using different prefixes."
+    AUTO_MIGRATE: "Create and upgrade tables"
+    AUTO_MIGRATE_HELP: "When the plugin's own tables are created or upgraded on a request. With SQLite only, server databases are set up with <code>bin/plugin flex-objects db migrate</code>."
+    CONNECTION: "Named connection"
+    CONNECTION_HELP: "Optional. The name of a connection of the Database plugin to use instead of the details below. The database type above must say which engine it is."
+    PERSISTENT: "Persistent connection"
+    PERSISTENT_HELP: "MySQL and PostgreSQL only. Keeps the connection open between requests on PHP-FPM."
+    SQLITE_PATH: "SQLite file"
+    SQLITE_PATH_HELP: "Where the SQLite database file lives. The folder is created with files that stop the web server from serving it."
+    HOST: "Host"
+    PORT: "Port"
+    NAME: "Database name"
+    USERNAME: "Username"
+    PASSWORD: "Password"
+    SSLMODE: "SSL mode"
 
   CONTROLLER:
     TASK_DELETE_SUCCESS: "Entry deleted successfully"

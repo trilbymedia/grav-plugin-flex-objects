@@ -37,6 +37,30 @@ media_proxy:
   authorize: false            # reads are NOT ACL-gated for now; flip on to honour the object's read ACL
   cache_control: 'public, max-age=604800'
 
+# Database storage (`storage: database` on a directory). One connection for the whole site,
+# opened only when a database directory is first used.
+database:
+  type: sqlite              # sqlite | mysql | pgsql
+  connection: null          # optional name of a grav-plugin-database connection (then `type` says which engine it is)
+  persistent: false         # MySQL/PostgreSQL only: keep the connection open between requests
+  prefix: flex_             # table prefix: lower case letters, digits and underscores, ending in an underscore
+  auto_migrate: sqlite      # auto | sqlite | manual: when the plugin's own tables are created or upgraded on a request
+  sqlite:
+    path: 'user-data://flex-objects/flex.sqlite'
+  mysql:
+    host: localhost
+    port: 3306
+    dbname: ''
+    username: ''
+    password: ''
+  pgsql:
+    host: localhost
+    port: 5432
+    dbname: ''
+    username: ''
+    password: ''
+    sslmode: prefer
+
 admin_list:
   per_page: 15
   order:

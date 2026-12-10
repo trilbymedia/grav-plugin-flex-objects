@@ -48,7 +48,7 @@ class FlexApiControllerUpdateTest extends TestCase
         $source = (string) file_get_contents((new \ReflectionClass(FlexApiController::class))->getFileName());
 
         $this->assertMatchesRegularExpression(
-            '/public function update\(ServerRequestInterface \$request\): ResponseInterface\s*\{(?:(?!public function).)*?\$this->withoutStorageFields\(\$this->getRequestBody\(\$request\)\)(?:(?!public function).)*?->update\(/s',
+            '/public function update\(ServerRequestInterface \$request\): ResponseInterface\s*\{(?:(?!public function).)*?\$this->withoutStorageFields\(\$this->getRequestBody\(\$request\)\)(?:(?!public function).)*?->update(?:Object)?\(/s',
             $source
         );
     }
