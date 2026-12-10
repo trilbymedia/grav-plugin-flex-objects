@@ -2,3 +2,13 @@
 .DS_Store
 node_modules
 .phpunit.cache
+
+# Ships as a self-contained zip with no composer step on the site, so the
+# autoloader is committed. grav-db-kit is not in vendor/ at all: Strauss copies
+# it, namespace-prefixed, into vendor-prefixed/ (committed whole) and deletes
+# the original. Commit vendor changes only from a `composer install --no-dev`.
+/vendor/*
+!/vendor/autoload.php
+!/vendor/composer/
+/vendor/composer/autoload_aliases.php
+/bin/strauss.phar
