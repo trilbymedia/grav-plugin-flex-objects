@@ -163,6 +163,7 @@ final class FieldAccess
             [],
             $this->failed,
             $this->blind,
+            array_intersect_key($this->booleans, $columns),
         );
     }
 

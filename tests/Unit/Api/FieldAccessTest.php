@@ -307,6 +307,21 @@ class FieldAccessTest extends TestCase
     }
 
     #[Test]
+    public function a_boolean_list_column_stays_boolean_when_held_to_the_list_columns(): void
+    {
+        $form = ['username' => ['type' => 'text'], 'enabled' => ['type' => 'toggle'], 'year' => ['type' => 'toggle']];
+        $columns = ['username', 'enabled'];
+        $described = DirectoryFields::describe(DirectoryFields::flatten($form), static fn (string $name): ?array => null, array_fill_keys($columns, null), static fn (string $l): string => $l, static fn ($o): ?array => null);
+        $access = FieldAccess::fromFields($form, $described, $columns, [], self::caller());
+        self::assertTrue($access->isBoolean('enabled'));
+
+        $held = $access->onlyListColumns();
+        self::assertTrue($held->isBoolean('enabled'));
+        self::assertFalse($held->isBoolean('year'));
+        self::assertFalse($held->isBoolean('username'));
+    }
+
+    #[Test]
     public function without_an_initialised_blueprint_only_plain_list_columns_are_used_and_no_array_is_returned(): void
     {
         $access = FieldAccess::failed(['title', 'header.title', 'connections', 'length(x)', 'hashed_password'], self::FORM);
