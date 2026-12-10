@@ -739,21 +739,25 @@ class FlexApiController extends AbstractApiController
             );
         }
 
-        if ($draft !== null) {
-            $this->adoptDraftMedia($directory, $draft, $object);
-        }
+        // The object is saved either way. Draft files that could not be moved stay in the draft, and the response
+        // names them in `meta.media_failed` so the client can tell the user.
+        $failedMedia = $draft !== null ? $this->adoptDraftMedia($directory, $draft, $object) : [];
 
         $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
 
         $key = $object->getKey();
 
-        return ApiResponse::created(
-            data: $this->serializeObject($object),
-            location: $this->getApiBaseUrl() . '/flex-objects/' . $type . '/' . $key,
-            headers: $this->invalidationHeaders([
-                'flex-objects:' . $type . ':list',
-                'flex-objects:' . $type . ':create:' . $key,
-            ]),
+        return ApiResponse::create(
+            $this->serializeObject($object),
+            201,
+            array_merge(
+                ['Location' => $this->getApiBaseUrl() . '/flex-objects/' . $type . '/' . $key],
+                $this->invalidationHeaders([
+                    'flex-objects:' . $type . ':list',
+                    'flex-objects:' . $type . ':create:' . $key,
+                ]),
+            ),
+            $failedMedia !== [] ? ['media_failed' => array_values($failedMedia)] : null,
         );
     }
 
@@ -1301,13 +1305,16 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * Move a draft's files into the new object's media folder and drop the draft. A failure here leaves the
-     * object saved; the draft is then cleaned up by the daily prune.
+     * Move a draft's files into the new object's media folder and drop the draft. A failure here leaves the object
+     * saved and the draft in place (nothing is deleted), and the names of the files that did not move are
+     * returned so the create response can say so.
+     *
+     * @return list<string> Names of the draft files that could not be moved.
      */
-    private function adoptDraftMedia(FlexDirectory $directory, string $draft, FlexObjectInterface $object): void
+    private function adoptDraftMedia(FlexDirectory $directory, string $draft, FlexObjectInterface $object): array
     {
         try {
-            $moved = $this->draftMedia()->moveTo(
+            $result = $this->draftMedia()->moveTo(
                 $directory->getFlexType(),
                 $draft,
                 $this->resolveMediaFolder($object),
@@ -1318,12 +1325,22 @@ class FlexApiController extends AbstractApiController
                 $this->grav['log']->warning(sprintf('Flex: could not move draft media of %s: %s', $directory->getFlexType(), $e->getMessage()));
             }
 
-            return;
+            // The target folder could not be prepared: every file is still in the draft.
+            try {
+                return $this->draftMedia()->files($directory->getFlexType(), $draft);
+            } catch (\Throwable) {
+                return [];
+            }
         }
 
-        if ($moved !== []) {
+        if ($result['moved'] !== []) {
             $this->fireAdminEvent('onAdminAfterAddMedia', ['object' => $object]);
         }
+        if ($result['failed'] !== [] && isset($this->grav['log'])) {
+            $this->grav['log']->warning(sprintf('Flex: draft media of %s was not moved: %s', $directory->getFlexType(), implode(', ', $result['failed'])));
+        }
+
+        return $result['failed'];
     }
 
     /**

@@ -21,6 +21,10 @@ config:
       api.contacts:
         type: crudpl
         label: Contacts API
+    # The rest of the sidebar entry (route, title, icon, authorize) is filled in.
+    menu:
+      list:
+        priority: 2
 
   # Set `site.shortcode: false` to keep the [flex-objects] shortcode from rendering
   # this directory unless the viewer is authorized to list it.

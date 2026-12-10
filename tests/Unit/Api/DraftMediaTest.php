@@ -94,9 +94,9 @@ class DraftMediaTest extends TestCase
 
         self::assertSame(['item.json', 'photo.png', 'taken.txt'], $this->drafts->files('authors', self::DRAFT));
 
-        $moved = $this->drafts->moveTo('authors', self::DRAFT, $target, static fn (string $name): bool => $name === 'item.json');
+        $result = $this->drafts->moveTo('authors', self::DRAFT, $target, static fn (string $name): bool => $name === 'item.json');
 
-        self::assertSame(['photo.png'], $moved);
+        self::assertSame(['moved' => ['photo.png'], 'failed' => []], $result);
         self::assertSame('png', file_get_contents($target . '/photo.png'));
         self::assertSame('original', file_get_contents($target . '/taken.txt'));
         self::assertFileDoesNotExist($target . '/item.json');
@@ -115,9 +115,105 @@ class DraftMediaTest extends TestCase
         touch($old, $past);
         touch($old . '.json', $past);
 
-        self::assertSame(2, $this->drafts->prune());
+        self::assertSame(1, $this->drafts->prune());
         self::assertDirectoryDoesNotExist($old);
         self::assertFileDoesNotExist($old . '.json');
         self::assertDirectoryExists($this->drafts->folder('authors', $fresh));
+    }
+
+    #[Test]
+    public function a_draft_folder_without_its_owner_record_is_nobody_s(): void
+    {
+        $folder = $this->drafts->open('authors', self::DRAFT, 'alice');
+        unlink($folder . '.json');
+
+        self::assertSame('', $this->drafts->owner('authors', self::DRAFT));
+        self::assertFalse($this->drafts->isUsableBy('authors', self::DRAFT, 'alice'));
+        self::assertFalse($this->drafts->isUsableBy('authors', self::DRAFT, 'mallory'));
+
+        // It is not adopted by whoever opens it next.
+        $this->expectException(\RuntimeException::class);
+        $this->drafts->open('authors', self::DRAFT, 'mallory');
+    }
+
+    #[Test]
+    public function the_owner_record_exists_as_soon_as_the_folder_does(): void
+    {
+        $folder = $this->drafts->open('authors', self::DRAFT, 'alice');
+
+        self::assertFileExists($folder . '.json');
+        self::assertSame('alice', $this->drafts->owner('authors', self::DRAFT));
+    }
+
+    #[Test]
+    public function prune_keeps_a_draft_that_is_still_in_use_with_its_owner_record(): void
+    {
+        // Uploads touch the folder, never the owner record: at 24 hours and a minute the record alone looks old.
+        $folder = $this->drafts->open('authors', self::DRAFT, 'alice');
+        $past = time() - DraftMedia::MAX_AGE - 60;
+        touch($folder . '.json', $past);
+        touch($folder, time() - 3600);
+
+        self::assertSame(0, $this->drafts->prune());
+        self::assertDirectoryExists($folder);
+        self::assertSame('alice', $this->drafts->owner('authors', self::DRAFT));
+
+        // Old on both counts: the folder and the record go together.
+        touch($folder, $past);
+        self::assertSame(1, $this->drafts->prune());
+        self::assertDirectoryDoesNotExist($folder);
+        self::assertFileDoesNotExist($folder . '.json');
+
+        // A lone owner record, or a lone folder, of an old draft is cleaned up too.
+        $lone = '0b6d8f0e-1c2a-4f3b-9d4e-5f6a7b8c9d0e';
+        file_put_contents($this->root . '/authors/' . $lone . '.json', '{"user":"alice"}');
+        touch($this->root . '/authors/' . $lone . '.json', $past);
+        self::assertSame(1, $this->drafts->prune());
+        self::assertFileDoesNotExist($this->root . '/authors/' . $lone . '.json');
+    }
+
+    #[Test]
+    public function files_are_copied_when_the_target_is_on_another_filesystem(): void
+    {
+        $drafts = new DraftMedia($this->root, static fn (string $from, string $dir): bool => false);
+        $folder = $drafts->open('authors', self::DRAFT, 'alice');
+        file_put_contents($folder . '/photo.png', 'png');
+        chmod($folder . '/photo.png', 0600);
+
+        $target = $this->root . '/objects/abc';
+        $result = $drafts->moveTo('authors', self::DRAFT, $target);
+
+        self::assertSame(['moved' => ['photo.png'], 'failed' => []], $result);
+        self::assertSame('png', file_get_contents($target . '/photo.png'));
+        self::assertSame(0666 & ~umask(), fileperms($target . '/photo.png') & 0777);
+        self::assertDirectoryDoesNotExist($folder);
+    }
+
+    #[Test]
+    public function a_draft_with_a_file_that_did_not_move_is_kept(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('A read-only folder does not stop root.');
+        }
+
+        $folder = $this->drafts->open('authors', self::DRAFT, 'alice');
+        file_put_contents($folder . '/a.png', 'a');
+        file_put_contents($folder . '/b.png', 'b');
+
+        $target = $this->root . '/objects/locked';
+        mkdir($target, 0775, true);
+        chmod($target, 0555);
+        try {
+            $result = $this->drafts->moveTo('authors', self::DRAFT, $target);
+        } finally {
+            chmod($target, 0775);
+        }
+
+        self::assertSame([], $result['moved']);
+        self::assertSame(['a.png', 'b.png'], $result['failed']);
+        // Nothing is thrown away: the files and the owner record are still there.
+        self::assertSame(['a.png', 'b.png'], $this->drafts->files('authors', self::DRAFT));
+        self::assertSame('alice', $this->drafts->owner('authors', self::DRAFT));
+        self::assertFileDoesNotExist($target . '/a.png');
     }
 }

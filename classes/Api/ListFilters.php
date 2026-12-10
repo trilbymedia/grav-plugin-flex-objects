@@ -58,7 +58,8 @@ final class ListFilters
 
             $conditions = [];
             if (is_array($value)) {
-                if (array_is_list($value)) {
+                // A value list has no operator names for keys; its numeric keys may have gaps (`filters[a][1]=x`).
+                if (array_filter(array_keys($value), 'is_string') === []) {
                     $values = self::scalarList($value);
                     if ($values !== []) {
                         $conditions['in'] = $values;
@@ -95,15 +96,17 @@ final class ListFilters
      *
      * @param mixed $actual
      * @param array<string, mixed> $conditions
+     * @param bool $boolean The field is a toggle or checkbox: `yes`, `off`, `0`... are read as booleans and an
+     *                      unset value counts as false. Other fields only do that for stored booleans, 0 and 1.
      */
-    public static function matches($actual, array $conditions): bool
+    public static function matches($actual, array $conditions, bool $boolean = false): bool
     {
         foreach ($conditions as $operator => $operand) {
             $ok = match ($operator) {
-                'eq' => self::any($actual, static fn($item) => self::equals($item, (string) $operand)),
-                'in' => self::any($actual, static function ($item) use ($operand): bool {
+                'eq' => self::any($actual, static fn($item) => self::equals($item, (string) $operand, $boolean)),
+                'in' => self::any($actual, static function ($item) use ($operand, $boolean): bool {
                     foreach ((array) $operand as $candidate) {
-                        if (self::equals($item, (string) $candidate)) {
+                        if (self::equals($item, (string) $candidate, $boolean)) {
                             return true;
                         }
                     }
@@ -158,7 +161,7 @@ final class ListFilters
     /**
      * @param mixed $actual
      */
-    private static function equals($actual, string $expected): bool
+    private static function equals($actual, string $expected, bool $boolean): bool
     {
         if (is_array($actual)) {
             return false;
@@ -168,9 +171,13 @@ final class ListFilters
             return true;
         }
 
-        // `published=0` against a stored `false`, `published=yes` against `1`...
+        // `published=0` against a stored `false`, `published=yes` against `1`... Only for toggles, or for a value
+        // that is stored as a boolean: a country `no` or a priority `0` must not match an empty field.
         $expectedBool = self::toBool($expected);
-        if ($expectedBool !== null && (is_bool($actual) || $actual === null || $actual === 0 || $actual === 1 || in_array($actual, ['0', '1', ''], true))) {
+        if ($expectedBool === null) {
+            return false;
+        }
+        if ($boolean || is_bool($actual) || $actual === 0 || $actual === 1) {
             return self::toBool($actual) === $expectedBool;
         }
 

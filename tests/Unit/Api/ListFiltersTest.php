@@ -58,9 +58,44 @@ class ListFiltersTest extends TestCase
         }
         foreach (['0', 'false', 'no', 'off'] as $word) {
             self::assertTrue(ListFilters::matches(false, ['eq' => $word]), $word);
-            self::assertTrue(ListFilters::matches(null, ['eq' => $word]), $word);
+            self::assertTrue(ListFilters::matches(0, ['eq' => $word]), $word);
+            // A toggle that was never set counts as off.
+            self::assertTrue(ListFilters::matches(null, ['eq' => $word], true), $word);
+            self::assertTrue(ListFilters::matches('', ['eq' => $word], true), $word);
             self::assertFalse(ListFilters::matches(true, ['eq' => $word]), $word);
         }
+    }
+
+    #[Test]
+    public function boolean_words_do_not_match_an_empty_value_of_another_field(): void
+    {
+        // A country code `no` (Norway) or a priority `0` is a plain value, not a boolean.
+        foreach (['no', 'off', '0', 'false'] as $word) {
+            self::assertFalse(ListFilters::matches(null, ['eq' => $word]), $word);
+            self::assertFalse(ListFilters::matches('', ['in' => [$word, 'se']]), $word);
+        }
+        self::assertTrue(ListFilters::matches('no', ['in' => ['no', 'se']]));
+        self::assertFalse(ListFilters::matches('se', ['eq' => 'no']));
+        self::assertFalse(ListFilters::matches('1', ['eq' => 'yes']));
+    }
+
+    #[Test]
+    public function a_toggle_stored_as_a_word_matches_boolean_filters(): void
+    {
+        self::assertTrue(ListFilters::matches('true', ['eq' => '1'], true));
+        self::assertTrue(ListFilters::matches('false', ['eq' => 'no'], true));
+        self::assertFalse(ListFilters::matches('false', ['eq' => '1'], true));
+        self::assertTrue(ListFilters::matches('1', ['eq' => 'yes'], true));
+        self::assertTrue(ListFilters::matches('true', ['in' => ['0', 'on']], true));
+        self::assertFalse(ListFilters::matches('maybe', ['eq' => '1'], true));
+    }
+
+    #[Test]
+    public function value_lists_with_sparse_numeric_keys_are_lists(): void
+    {
+        self::assertSame(['status' => ['in' => ['open', 'closed']]], ListFilters::parse(['status' => [1 => 'open', 3 => 'closed']]));
+        self::assertSame(['status' => ['in' => ['open']]], ListFilters::parse(['status' => ['2' => 'open']]));
+        self::assertSame(['status' => ['in' => ['a', 'b']]], ListFilters::parse(['status' => ['in' => 'a,b']]));
     }
 
     #[Test]
