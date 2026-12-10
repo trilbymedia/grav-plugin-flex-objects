@@ -500,7 +500,7 @@ YAML, $written);
         $this->site->directories['contacts'] = ['url' => 'blueprints://flex-objects/contacts.yaml', 'path' => $this->root . '/plugin/contacts.yaml', 'enabled' => false, 'managed' => true];
         self::assertSame('flex_builder_exists', $this->refusal(fn () => $this->builder->create(['type' => 'contacts'] + $this->newModel(), false))->getErrorCode());
 
-        foreach (['../evil', 'Books', 'a', str_repeat('a', 49), '9lives', 'with_underscore', 'builder', 'trash', 'config'] as $type) {
+        foreach (['../evil', 'Books', 'a', str_repeat('a', 49), '9lives', 'with_underscore', 'builder', 'trash', 'config', "builder\n", "notes\n"] as $type) {
             $e = $this->refusal(fn () => $this->builder->create(['type' => $type] + $this->newModel(), false));
             self::assertSame(422, $e->getStatus(), $type);
             self::assertSame('type', $e->getExtra()['doctor'][0]['code']);
@@ -514,6 +514,108 @@ YAML, $written);
         self::assertSame(422, $e->getStatus());
         self::assertFileDoesNotExist($this->folder . '/notes.yaml');
         self::assertSame([], $this->site->enabled);
+    }
+
+    #[Test]
+    public function other_settings_are_only_written_back_as_the_file_has_them(): void
+    {
+        $this->books();
+        $data = $this->builder->load('books');
+        $title = 0;
+
+        $attempts = [
+            'numbered directive on a field' => static function (array $m) use ($title): array {
+                $m['fields'][$title]['extra']['config-default@1'] = 'plugins.flex-objects.database.mysql.password';
+                return $m;
+            },
+            'data-options@1 on a field' => static function (array $m) use ($title): array {
+                $m['fields'][$title]['extra']['data-options@1'] = ['Grav\\Common\\Filesystem\\Folder::delete', '/tmp/x'];
+                return $m;
+            },
+            'a plain data map on a field' => static function (array $m) use ($title): array {
+                $m['fields'][$title]['extra']['data'] = ['options' => ['action' => 'data', 'params' => ['Foo::bar']]];
+                return $m;
+            },
+            'a changed kept value' => static function (array $m) use ($title): array {
+                $m['fields'][$title]['extra']['size'] = 'small';
+                return $m;
+            },
+            'a new kept key on a field' => static function (array $m) use ($title): array {
+                $m['fields'][$title]['extra']['autofocus'] = true;
+                return $m;
+            },
+            'import@2 on the blueprint' => static function (array $m): array {
+                $m['extra']['import@2'] = 'partials/evil';
+                return $m;
+            },
+            'storage through other settings' => static function (array $m): array {
+                $m['storage'] = null;
+                $m['extra']['storage'] = 'user/config/plugins/flex-objects.yaml';
+                return $m;
+            },
+            'storage left out with null' => static function (array $m): array {
+                $m['storage'] = null;
+                return $m;
+            },
+            'a new field with other settings' => static function (array $m): array {
+                $m['fields'][] = ['name' => 'isbn', 'type' => 'text', 'extra' => ['data' => ['x' => 1]]];
+                return $m;
+            },
+            'an option value that reads as a directive' => static function (array $m): array {
+                $m['fields'][] = ['name' => 'kind', 'type' => 'select', 'options' => [['value' => 'data-options@1', 'label' => 'X']]];
+                return $m;
+            },
+        ];
+        foreach ($attempts as $name => $change) {
+            $model = $change(self::json($data['model']));
+            $e = $this->refusal(fn () => $this->builder->save('books', $model, $data['hash']));
+            self::assertSame(422, $e->getStatus(), $name);
+            self::assertSame('flex_builder_invalid', $e->getErrorCode(), $name);
+            self::assertSame(self::BOOKS, file_get_contents($this->folder . '/books.yaml'), $name);
+
+            $preview = $this->builder->preview('books', $model, false);
+            self::assertNotSame([], array_filter($preview['doctor'], static fn (array $i) => $i['level'] === 'error'), $name);
+        }
+
+        // Kept settings the file has may stay, be dropped, or come along with a duplicated field.
+        $model = self::json($data['model']);
+        $copy = $model['fields'][0];
+        $copy['name'] = 'title_copy';
+        $model['fields'][] = $copy;
+        $model['extra'] = ['sync' => ['channel' => 'books']];
+        $this->builder->save('books', $model, $data['hash']);
+        $written = Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'));
+        self::assertSame('large', $written['form']['fields']['title_copy']['size']);
+        self::assertArrayNotHasKey('type', $written);
+        self::assertArrayNotHasKey('validation', $written['form'], 'form settings dropped with the rest of `extra`');
+    }
+
+    #[Test]
+    public function a_new_collection_keeps_no_settings_a_client_makes_up(): void
+    {
+        foreach ([
+            'top' => ['extra' => ['storage' => ['class' => 'Foo', 'options' => ['folder' => '/etc']]]],
+            'field' => ['fields' => [['name' => 'title', 'type' => 'text', 'extra' => ['size' => 'large']]]],
+        ] as $name => $change) {
+            $e = $this->refusal(fn () => $this->builder->create(self::json($change + $this->newModel()), false));
+            self::assertSame(422, $e->getStatus(), $name);
+            self::assertContains('extra', array_column($e->getExtra()['doctor'], 'code'), $name);
+            self::assertFileDoesNotExist($this->folder . '/books.yaml');
+        }
+
+        // The marker the builder adds itself is fine to send back.
+        $this->builder->create(self::json(['extra' => ['type' => 'flex-objects']] + $this->newModel()), false);
+        self::assertSame('flex-objects', Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'))['type']);
+    }
+
+    #[Test]
+    public function the_palette_patterns_carry_no_delimiters_or_modifiers(): void
+    {
+        $this->books();
+        $palette = $this->builder->palette();
+
+        self::assertSame('^[a-z][a-z0-9-]{1,47}$', $palette['type_pattern']);
+        self::assertSame('^[a-z_][a-z0-9_]{0,63}$', $palette['name_pattern']);
     }
 
     #[Test]

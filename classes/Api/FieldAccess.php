@@ -214,7 +214,7 @@ final class FieldAccess
      */
     public static function isPlainName(string $name): bool
     {
-        return preg_match('/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/', $name) === 1;
+        return preg_match('/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/D', $name) === 1;
     }
 
     /**

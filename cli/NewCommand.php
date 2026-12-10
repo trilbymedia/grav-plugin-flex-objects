@@ -37,7 +37,7 @@ class NewCommand extends ConsoleCommand
         $input = $this->getInput();
 
         $type = strtolower(trim((string) $input->getArgument('type')));
-        if (!preg_match('/^[a-z][a-z0-9-]*$/', $type)) {
+        if (!preg_match('/^[a-z][a-z0-9-]*$/D', $type)) {
             $io->error('The type must start with a letter and use only lower case letters, numbers and dashes.');
 
             return 1;

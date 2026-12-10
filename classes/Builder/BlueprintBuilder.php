@@ -50,12 +50,20 @@ final class BlueprintBuilder
             'directories' => $this->site->relationTargets(),
             'storages' => $this->site->storages(),
             'on_delete' => BuilderModel::ON_DELETE,
-            'type_pattern' => trim(BuilderModel::NEW_TYPE_PATTERN, '/'),
-            'name_pattern' => trim(BuilderModel::NAME_PATTERN, '/'),
+            'type_pattern' => self::jsPattern(BuilderModel::NEW_TYPE_PATTERN),
+            'name_pattern' => self::jsPattern(BuilderModel::NAME_PATTERN),
             'reserved_names' => BuilderModel::RESERVED_NAMES,
             'reserved_types' => BuilderModel::RESERVED_TYPES,
             'defaults' => self::newModel(),
         ];
+    }
+
+    /**
+     * A PCRE pattern without its delimiters and modifiers, for a client to build its own regular expression from.
+     */
+    private static function jsPattern(string $pattern): string
+    {
+        return substr($pattern, 1, (int) strrpos($pattern, '/') - 1);
     }
 
     /**
@@ -292,6 +300,15 @@ final class BlueprintBuilder
         }
 
         $names = $current !== null ? BuilderModel::fieldNames($current) : ['names' => [], 'locked' => []];
+        $kept = ['top' => ['type' => 'flex-objects'], 'fields' => []];
+        if ($current !== null) {
+            $kept['top'] = $current['extra'];
+            foreach ($current['fields'] as $field) {
+                if (!$field['locked']) {
+                    $kept['fields'][(string) $field['name']] = $field['extra'];
+                }
+            }
+        }
         $errors = array_merge($errors, BuilderModel::validate($model, [
             'new' => $new,
             'existing' => $names['names'],
@@ -299,19 +316,26 @@ final class BlueprintBuilder
             'targets' => array_column($this->site->relationTargets(), 'type'),
             'media' => $media,
             'storages' => $this->site->storages(),
-            'storage' => $current['storage'] ?? 'files',
+            'storage' => $current === null ? 'files' : $current['storage'],
+            'kept' => $kept,
         ]));
 
-        $yaml = Yaml::dump(BuilderModel::toBlueprint($model, $media), 10, 2);
+        $blueprint = BuilderModel::toBlueprint($model, $media);
+        $shortForm = BuilderModel::isShortForm($blueprint);
+        if (!$shortForm) {
+            $errors[] = ['code' => 'short_form', 'message' => 'The result would not be a flat, short-form blueprint (directives, a `config` block, a `data` map or containers); nothing is written.'];
+        }
+        $yaml = Yaml::dump($blueprint, 10, 2);
 
         $doctor = [];
         foreach ($errors as $error) {
             $doctor[] = self::problem($error['code'], $error['message'], $error['field'] ?? null);
         }
 
-        // The doctor builds the storage, so it only runs for a type that is safe in a path.
+        // The doctor builds the storage, so it only runs for a type that is safe in a path, and loads the
+        // candidate as a blueprint, so it only runs on one the builder would write.
         $file = $new ? $this->site->userBlueprintFolder() . "/{$type}.yaml" : (string) $found['path'];
-        if (preg_match(BuilderModel::TYPE_PATTERN, $type)) {
+        if ($shortForm && preg_match(BuilderModel::TYPE_PATTERN, $type)) {
             try {
                 $parsed = Yaml::parse($yaml);
                 foreach ($this->site->doctor()->checkBlueprintArray($type, is_array($parsed) ? $parsed : [], $file, $this->site->siteConfig($type)) as $item) {

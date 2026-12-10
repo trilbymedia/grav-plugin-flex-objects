@@ -20,7 +20,7 @@ final class DraftMedia
 {
     public const MAX_AGE = 86400;
 
-    private const UUID_V4 = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
+    private const UUID_V4 = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D';
 
     /**
      * @param string $root
@@ -258,7 +258,7 @@ final class DraftMedia
         if (!self::isValidId($draft)) {
             throw new \InvalidArgumentException('Invalid draft id.');
         }
-        if ($type === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $type)) {
+        if ($type === '' || !preg_match('/^[A-Za-z0-9_-]+$/D', $type)) {
             throw new \InvalidArgumentException('Invalid flex type.');
         }
     }

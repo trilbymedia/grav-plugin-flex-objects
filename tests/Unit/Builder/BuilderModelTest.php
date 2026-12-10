@@ -49,6 +49,8 @@ YAML;
         self::assertNull(BuilderModel::refusal(['title' => 'No fields', 'form' => ['fields' => null]]));
         // An `@` inside an option value is a value, not a directive.
         self::assertNull(BuilderModel::refusal(['form' => ['fields' => ['to' => ['type' => 'select', 'options' => ['a@b.org' => 'A']]]]]));
+        // So is `data` as an option value.
+        self::assertNull(BuilderModel::refusal(['form' => ['fields' => ['to' => ['type' => 'select', 'options' => ['data' => 'Data']]]]]));
     }
 
     /**
@@ -61,6 +63,12 @@ YAML;
             'extends@ on top' => [['extends@' => 'parent', 'title' => 'X'], 'full_form'],
             'data-options@ on a field' => [['form' => ['fields' => ['a' => ['type' => 'select', 'data-options@' => 'Foo::bar']]]], 'full_form'],
             '@security deep inside' => [['form' => ['fields' => ['a' => ['type' => 'text', 'x' => ['y' => ['@security' => 'admin.super']]]]]], 'full_form'],
+            'numbered import@2 on top' => [['import@2' => 'partials/x', 'title' => 'X'], 'full_form'],
+            'numbered data-options@1 on a field' => [['form' => ['fields' => ['a' => ['type' => 'select', 'data-options@1' => 'Foo::bar']]]], 'full_form'],
+            'numbered config-default@1 on a field' => [['form' => ['fields' => ['a' => ['type' => 'text', 'config-default@1' => 'security.salt']]]], 'full_form'],
+            'data-options@x on a field' => [['form' => ['fields' => ['a' => ['type' => 'select', 'data-options@x' => 'Foo::bar']]]], 'full_form'],
+            'a data map on a field' => [['form' => ['fields' => ['a' => ['type' => 'select', 'data' => ['options' => ['action' => 'data']]]]]], 'full_form'],
+            'a data map on a nested field' => [['form' => ['fields' => ['l' => ['type' => 'list', 'fields' => ['.a' => ['type' => 'select', 'data' => ['x' => 1]]]]]]], 'full_form'],
             'tabs' => [['form' => ['fields' => ['tabs' => ['type' => 'tabs', 'fields' => []]]]], 'layout'],
             'section' => [['form' => ['fields' => ['s' => ['type' => 'section', 'fields' => []]]]], 'layout'],
             'columns' => [['form' => ['fields' => ['c' => ['type' => 'columns']]]], 'layout'],

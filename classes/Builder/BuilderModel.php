@@ -25,16 +25,16 @@ use function is_string;
 final class BuilderModel
 {
     /** Flex types the builder may look at: the rule for any path built from a type. */
-    public const TYPE_PATTERN = '/^[a-z0-9][a-z0-9_-]*$/';
+    public const TYPE_PATTERN = '/^[a-z0-9][a-z0-9_-]*$/D';
 
     /** Flex types a new collection may use. */
-    public const NEW_TYPE_PATTERN = '/^[a-z][a-z0-9-]{1,47}$/';
+    public const NEW_TYPE_PATTERN = '/^[a-z][a-z0-9-]{1,47}$/D';
 
     /** Type names a new collection can't take: the API and Admin2 use them as fixed route segments. */
     public const RESERVED_TYPES = ['blueprints', 'builder', 'config', 'drafts', 'new', 'trash'];
 
     /** Field names a new field may use. */
-    public const NAME_PATTERN = '/^[a-z_][a-z0-9_]{0,63}$/';
+    public const NAME_PATTERN = '/^[a-z_][a-z0-9_]{0,63}$/D';
 
     /** Names every Flex object already uses. */
     public const RESERVED_NAMES = ['key', 'storage_key', 'storage_timestamp', 'flex_key', 'created_timestamp', 'updated_timestamp', '__meta'];
@@ -92,7 +92,7 @@ final class BuilderModel
      */
     public static function refusal(array $blueprint): ?string
     {
-        if (array_key_exists('config', $blueprint) || self::hasDirective($blueprint)) {
+        if (array_key_exists('config', $blueprint) || self::hasDirective($blueprint) || self::hasDataKey($blueprint['form']['fields'] ?? null)) {
             return 'full_form';
         }
 
@@ -124,17 +124,62 @@ final class BuilderModel
     }
 
     /**
-     * Whether any key at any level is a blueprint directive (`extends@`, `data-options@`, `@security`...).
+     * Whether any key at any level is a blueprint directive (`extends@`, `data-options@`, `@security`, and the
+     * numbered spellings such as `import@2` or `data-options@1`).
      *
      * @param array<mixed> $data
      */
     private static function hasDirective(array $data): bool
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && (str_starts_with($key, '@') || str_ends_with($key, '@'))) {
+            if (is_string($key) && self::isDirectiveKey($key)) {
                 return true;
             }
             if (is_array($value) && self::hasDirective($value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the blueprint loaders would run a key as a directive. Mirrors their parsing: the schema takes a key
+     * starting or ending with `@`; the form strips `@` from both ends (and a trailing `@<number>`) and takes the
+     * part before the first `-` as the action. A key whose action still holds an `@` (an option value such as
+     * `a@b.org`) names no action and stays a plain key; any other key with an `@` is a directive.
+     */
+    public static function isDirectiveKey(string $key): bool
+    {
+        if (!str_contains($key, '@')) {
+            return false;
+        }
+        if ($key[0] === '@' || $key[-1] === '@') {
+            return true;
+        }
+        if (preg_replace('/^(@*)?([^@]+)(@\d*)?$/', '\2', $key) !== $key) {
+            return true;
+        }
+
+        return !str_contains(explode('-', $key, 2)[0], '@');
+    }
+
+    /**
+     * Whether a field, at any depth, has a `data` map: the blueprint schema runs it like a `data-*@` directive.
+     */
+    private static function hasDataKey(mixed $fields): bool
+    {
+        if (!is_array($fields)) {
+            return false;
+        }
+        foreach ($fields as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            if (is_array($field['data'] ?? null)) {
+                return true;
+            }
+            if (self::hasDataKey($field['fields'] ?? null)) {
                 return true;
             }
         }
@@ -606,7 +651,9 @@ final class BuilderModel
      * Context keys: `new` (bool), `existing` (names of the fields in the current file, which keep their names even
      * when they don't follow today's naming rule), `locked` (names of the locked rows in the current file),
      * `targets` (types a relation may point at), `media` (bool), `storages` (storages a new collection may use),
-     * `storage` (the current storage of an existing collection).
+     * `storage` (the current storage of an existing collection, null when the builder can't represent it), `kept`
+     * (the other settings the current file has: `top` for the blueprint, `fields` for each field by name; a new
+     * collection keeps only `type: flex-objects`).
      *
      * @param array<string, mixed> $model
      * @param array<string, mixed> $context
@@ -631,7 +678,7 @@ final class BuilderModel
                 $errors[] = ['code' => $key, 'message' => ucfirst($key) . " is longer than {$max} characters."];
             }
         }
-        if (is_string($model['icon']) && !preg_match('/^[a-zA-Z0-9 _-]{0,64}$/', $model['icon'])) {
+        if (is_string($model['icon']) && !preg_match('/^[a-zA-Z0-9 _-]{0,64}$/D', $model['icon'])) {
             $errors[] = ['code' => 'icon', 'message' => 'The icon must be an icon name such as `book` or `fa-book`.'];
         }
 
@@ -644,12 +691,17 @@ final class BuilderModel
             if (!in_array($storage, (array) ($context['storages'] ?? ['files']), true)) {
                 $errors[] = ['code' => 'storage', 'message' => sprintf('Storage `%s` is not available here.', is_string($storage) ? $storage : 'null')];
             }
-        } elseif ($storage !== null && $storage !== ($context['storage'] ?? 'files')) {
+        } elseif ($storage !== (array_key_exists('storage', $context) ? $context['storage'] : 'files')) {
             $target = $storage === 'database' ? 'database' : 'files';
             $errors[] = ['code' => 'storage', 'message' => "The storage of an existing collection is changed with `bin/plugin flex-objects migrate-storage {$type} --to={$target} --switch`, not in the builder."];
         }
 
+        $kept = is_array($context['kept'] ?? null) ? $context['kept'] : [];
+        $keptTop = is_array($kept['top'] ?? null) ? $kept['top'] : ($new ? ['type' => 'flex-objects'] : []);
+        $keptFields = is_array($kept['fields'] ?? null) ? $kept['fields'] : [];
+
         $errors = array_merge($errors, self::checkExtra($model['extra'], true, null));
+        $errors = array_merge($errors, self::checkKept($model['extra'], [$keptTop], null));
 
         if ($model['fields'] === []) {
             $errors[] = ['code' => 'fields', 'message' => 'Add at least one field.'];
@@ -704,6 +756,8 @@ final class BuilderModel
                     foreach ($options as $option) {
                         if ($option['value'] === '') {
                             $errors[] = ['code' => 'options', 'message' => "An option of `{$name}` has no value.", 'field' => $name];
+                        } elseif (self::isDirectiveKey($option['value'])) {
+                            $errors[] = ['code' => 'options', 'message' => "The option value `{$option['value']}` of `{$name}` reads as a blueprint directive; choose another.", 'field' => $name];
                         } elseif (isset($values[$option['value']])) {
                             $errors[] = ['code' => 'options', 'message' => "`{$name}` has the option value `{$option['value']}` twice.", 'field' => $name];
                         }
@@ -727,15 +781,87 @@ final class BuilderModel
                     $errors[] = ['code' => 'relation', 'message' => "On delete of `{$name}` must be one of: " . implode(', ', self::ON_DELETE) . '.', 'field' => $name];
                 }
                 $inverse = is_array($relation) ? $relation['inverse'] : null;
-                if (is_string($inverse) && !preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $inverse)) {
+                if (is_string($inverse) && !preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/D', $inverse)) {
                     $errors[] = ['code' => 'relation', 'message' => "The reverse name of `{$name}` may use lower case letters, numbers, dots, dashes and `_`.", 'field' => $name];
                 }
             }
 
             $errors = array_merge($errors, self::checkExtra($field['extra'], false, $name));
+            // A field keeps what the same field had in the file; a duplicated field what the field it copies had.
+            $sources = isset($keptFields[$name]) && is_array($keptFields[$name]) ? [$keptFields[$name]] : [];
+            foreach ($keptFields as $other) {
+                if (is_array($other)) {
+                    $sources[] = $other;
+                }
+            }
+            $errors = array_merge($errors, self::checkKept($field['extra'], $sources, $name));
         }
 
         return $errors;
+    }
+
+    /**
+     * Other settings are only ever written back as the file had them: every kept key must have the same value in
+     * one of the sources (the current file's settings). The builder writes nothing a client makes up, so nothing
+     * it can't express in the short form reaches a blueprint it writes.
+     *
+     * @param array<mixed> $extra
+     * @param list<array<mixed>> $sources
+     * @return list<array{code: string, message: string, field?: string}>
+     */
+    private static function checkKept(array $extra, array $sources, ?string $field): array
+    {
+        if ($extra === []) {
+            return [];
+        }
+        foreach ($sources as $source) {
+            $match = true;
+            foreach ($extra as $key => $value) {
+                if (!array_key_exists($key, $source) || self::canonical($source[$key]) !== self::canonical($value)) {
+                    $match = false;
+                    break;
+                }
+            }
+            if ($match) {
+                return [];
+            }
+        }
+
+        $keys = implode('`, `', array_map('strval', array_keys($extra)));
+        $message = $field === null
+            ? "Other settings (`{$keys}`) can only be kept as the blueprint file has them; edit the YAML file to change them."
+            : "Other settings of `{$field}` (`{$keys}`) can only be kept as the blueprint file has them; edit the YAML file to change them.";
+
+        return [$field === null ? ['code' => 'extra', 'message' => $message] : ['code' => 'extra', 'message' => $message, 'field' => $field]];
+    }
+
+    /**
+     * A value with its map keys sorted at every level, so two equal settings compare equal in any key order.
+     */
+    private static function canonical(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (!array_is_list($value)) {
+            ksort($value);
+        }
+        foreach ($value as $key => $item) {
+            $value[$key] = self::canonical($item);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Whether a blueprint the builder wrote is one it can read back as editable: no `config`, no directive at any
+     * level, no `data` map on a field, no containers. The last check before anything is written.
+     *
+     * @param array<mixed> $blueprint
+     */
+    public static function isShortForm(array $blueprint): bool
+    {
+        return self::refusal($blueprint) === null;
     }
 
     /**
