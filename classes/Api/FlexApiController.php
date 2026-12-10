@@ -9,6 +9,7 @@ use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexIndex;
+use Grav\Framework\Flex\FlexRestrictException;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Plugin\Api\Controllers\AbstractApiController;
@@ -27,6 +28,7 @@ class FlexApiController extends AbstractApiController
     use HandlesMediaUploads;
     use TranslatesAdminLabels;
     use ServesRelations;
+    use ChecksDeletes;
 
     /**
      * Admin-config keys whose string values are user-facing labels and should
@@ -79,6 +81,9 @@ class FlexApiController extends AbstractApiController
 
     /** Objects `include=` adds per multiple relation field per object. */
     private const INCLUDE_OBJECT_LIMIT = 25;
+
+    /** Objects a delete answer lists by key and label per relation; the rest are counted. */
+    private const DELETE_ITEM_LIMIT = 10;
 
     /** A storage key used only to ask the storage where an object's files would go. */
     private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
@@ -1257,7 +1262,16 @@ class FlexApiController extends AbstractApiController
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
         }
 
-        $object->delete();
+        // Relations: a blocked, too large or not permitted delete is refused before anything is written.
+        $refusal = $this->deleteRefusal($object, $request);
+        if ($refusal !== null) {
+            return $this->refusalResponse($refusal);
+        }
+        try {
+            $object->delete();
+        } catch (FlexRestrictException $e) {
+            return $this->refusalResponse($this->refusalFromException($e, $request));
+        }
 
         $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
 
@@ -1396,6 +1410,11 @@ class FlexApiController extends AbstractApiController
 
             try {
                 if ($action === 'delete') {
+                    $refusal = $this->deleteRefusal($object, $request);
+                    if ($refusal !== null) {
+                        $results[] = ['key' => $key, 'ok' => false, 'error' => $refusal['detail']] + array_diff_key($refusal, ['status' => 1, 'detail' => 1]);
+                        continue;
+                    }
                     $object->delete();
                     $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
                     $invalidates[] = 'flex-objects:' . $type . ':delete:' . $key;
@@ -1408,6 +1427,9 @@ class FlexApiController extends AbstractApiController
                 }
                 $results[] = ['key' => $key, 'ok' => true];
                 $ok++;
+            } catch (FlexRestrictException $e) {
+                $refusal = $this->refusalFromException($e, $request);
+                $results[] = ['key' => $key, 'ok' => false, 'error' => $refusal['detail']] + array_diff_key($refusal, ['status' => 1, 'detail' => 1]);
             } catch (\Throwable $e) {
                 // Validation messages come with HTML for the classic admin; the results are plain text.
                 $error = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($e->getMessage()), ENT_QUOTES)) ?? '');

@@ -749,6 +749,8 @@ class FlexObjectsPlugin extends Plugin
 
         // Relations: the objects one relation of an object leads to, either direction.
         $routes->get('/flex-objects/{type}/{key}/related/{name}', [$controller, 'related']);
+        // What deleting an object would change (blocked, cleared, also deleted), for the delete confirmation.
+        $routes->get('/flex-objects/{type}/{key}/references', [$controller, 'references']);
 
         // Object media — stored alongside the object file in folder-based
         // directories (e.g. user-data://flex-objects/contacts/{id}).

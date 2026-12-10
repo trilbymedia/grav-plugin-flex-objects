@@ -48,6 +48,10 @@ trait RelationFixture
     private FlexApiController&MockObject $controller;
     /** @var list<array{0: string, 1: array<string, mixed>}> Saves and deletes the objects saw: [action, data]. */
     private array $writes = [];
+    /** @var (\Closure(FlexObject): array<string, mixed>)|null Another delete plan than the site's, see plan(). */
+    private ?\Closure $planFor = null;
+    /** Thrown by every object's delete(), as core does when the plan changed under the request. */
+    private ?\Throwable $deleteError = null;
 
     private function buildSite(): void
     {
@@ -153,8 +157,9 @@ trait RelationFixture
 
         $this->controller = $this->getMockBuilder(FlexApiController::class)
             ->setConstructorArgs([$grav, new Config([])])
-            ->onlyMethods(['isSuperAdmin', 'translateLabel', 'hasPermission', 'resolvePermission', 'fireAdminEvent', 'getPermissionResolver'])
+            ->onlyMethods(['isSuperAdmin', 'translateLabel', 'hasPermission', 'resolvePermission', 'fireAdminEvent', 'getPermissionResolver', 'planDelete'])
             ->getMock();
+        $this->controller->method('planDelete')->willReturnCallback(fn ($object) => $this->planFor ? ($this->planFor)($object) : $this->plan($object));
         $this->controller->method('isSuperAdmin')->willReturnCallback(fn () => $this->super);
         // As the real one: the super tiers are exact grants (an `api.super` account does not hold `admin.super`).
         $this->controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true)
@@ -288,6 +293,9 @@ trait RelationFixture
             return $object;
         });
         $object->method('delete')->willReturnCallback(function () use ($object, $type, $key) {
+            if ($this->deleteError) {
+                throw $this->deleteError;
+            }
             $this->writes[] = ['delete', $type, $key];
 
             return $object;
@@ -298,7 +306,7 @@ trait RelationFixture
 
     /**
      * What the delete plan of an object is in this site (see FlexDeletePlan): its blockers, nullified and cascaded
-     * relations. Tests that need another plan override `$planFor`.
+     * relations. Tests that need another plan set `$planFor`.
      *
      * @return array{blocked: bool, too_large: bool, writes: int, blockers: list<array<string, mixed>>, nullified: list<array<string, mixed>>, cascaded: list<array<string, mixed>>}
      */
