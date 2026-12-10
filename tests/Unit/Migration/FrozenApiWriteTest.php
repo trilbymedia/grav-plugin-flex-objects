@@ -50,6 +50,8 @@ class FrozenApiWriteTest extends TestCase
         yield 'delete' => ['delete', ['type' => 'authors', 'key' => 'tolkien'], []];
         yield 'batch' => ['batch', ['type' => 'authors'], ['action' => 'delete', 'keys' => ['tolkien']]];
         yield 'references' => ['references', ['type' => 'authors', 'key' => 'tolkien'], []];
+        yield 'media upload' => ['mediaUpload', ['type' => 'authors', 'key' => 'tolkien'], []];
+        yield 'media delete' => ['mediaDelete', ['type' => 'authors', 'key' => 'tolkien', 'filename' => 'photo.jpg'], []];
     }
 
     /**

@@ -261,12 +261,19 @@ final class StorageMigration
      */
     public function run(?callable $beforeRelease = null): array
     {
+        // Freeze first, then read: the keys and rows the plan, the copy and the verify see are the frozen ones, so
+        // nothing saved while the plan reads the source can be left behind.
+        $acquired = $this->state->acquire($this->direction());
+        $this->sourceKeys = null;
+
         $plan = $this->plan();
         if ($plan['refusals']) {
+            // A lock this run took fresh goes again; one taken over from a crashed run stays, as it was.
+            if ($acquired['took_over'] === null) {
+                $this->state->release();
+            }
             throw new MigrationRefused($plan['refusals']);
         }
-
-        $acquired = $this->state->acquire($this->direction());
 
         $copy = $this->copy();
         $verify = $this->verify();
@@ -795,13 +802,16 @@ final class StorageMigration
     }
 
     /**
-     * Whether the target's rows are from an earlier run of this same move (the progress file names this source and target).
+     * Whether the target's rows are from an earlier, unfinished run of this same move (the progress file names this
+     * source and target, and the run never got to `done`). A finished move's rows belong to the site from then on:
+     * a later run compares them like anyone else's, and only `--prune` replaces or removes them.
      */
     private function owned(): bool
     {
         $progress = $this->state->readProgress();
 
         return $progress !== null
+            && in_array($progress['status'] ?? null, ['copying', 'failed', 'verified'], true)
             && ($progress['direction'] ?? null) === $this->direction()
             && ($progress['source'] ?? null) === $this->describe($this->source)
             && ($progress['target'] ?? null) === $this->describe($this->target);

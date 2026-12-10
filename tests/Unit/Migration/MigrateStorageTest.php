@@ -10,6 +10,7 @@ use Grav\Framework\Flex\Storage\FolderStorage;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Plugin\FlexObjects\Migration\MigrationRefused;
 use Grav\Plugin\FlexObjects\Migration\MigrationState;
+use Grav\Plugin\FlexObjects\Migration\MigrationTargets;
 use Grav\Plugin\FlexObjects\Migration\RowHash;
 use Grav\Plugin\FlexObjects\Migration\StorageMigration;
 use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
@@ -451,25 +452,108 @@ class MigrateStorageTest extends StorageTestCase
     }
 
     #[Test]
-    public function rows_of_an_earlier_run_of_the_same_move_are_replaced_without_prune(): void
+    public function rows_of_an_earlier_unfinished_run_of_the_same_move_are_replaced_without_prune(): void
     {
         $source = $this->simple();
         $source->replaceRows($this->fixture(4));
-        self::assertTrue($this->migration($source, $this->database())->run()['ok']);
+        try {
+            $this->migration($source, $this->database())
+                ->afterBatch(static function (): void {
+                    throw new \RuntimeException('simulated crash');
+                })
+                ->run();
+            self::fail('The run should have stopped');
+        } catch (\RuntimeException) {
+        }
+        // The stopped run copied thing-01..03; it never finished, so those rows are still its own.
+        self::assertSame('copying', $this->state()->readProgress()['status']);
 
-        // The source changes (thing-01 edited, thing-04 deleted, thing-05 added) and the move is run again.
+        // The source changes (thing-01 edited, thing-02 deleted, thing-05 added) and the move is run again from the start.
         $rows = $this->fixture(5);
-        unset($rows['thing-04']);
+        unset($rows['thing-02']);
         $rows['thing-01']['name'] = 'Edited';
         $again = $this->simple();
         $again->replaceRows($rows);
-        $again->deleteRows(['thing-04' => null]);
+        $again->deleteRows(['thing-02' => null]);
 
-        $result = $this->migration($this->simple(), $this->database())->run();
+        $result = $this->migration($this->simple(), $this->database(), ['restart' => true])->run();
 
         self::assertTrue($result['ok'], json_encode($result['verify']));
         self::assertSame(1, $result['verify']['pruned']);
         self::assertSame($this->hashes($this->simple()), $this->hashes($this->database()));
+    }
+
+    #[Test]
+    public function a_finished_move_gives_no_right_to_replace_or_remove_target_rows_later(): void
+    {
+        $source = $this->simple();
+        $source->replaceRows($this->fixture(4));
+        self::assertTrue($this->migration($source, $this->database())->run()['ok']);
+        self::assertSame('done', $this->state()->readProgress()['status']);
+
+        // Later, the database gets a row of its own and a changed row; then the same move is run again by mistake.
+        $this->database()->replaceRows(['thing-01' => ['name' => 'Edited in the database'], 'thing-99' => ['name' => 'Only in the database']]);
+
+        $plan = $this->migration($this->simple(), $this->database())->plan();
+        self::assertSame(['thing-99'], $plan['target_extra']);
+        self::assertSame(1, $plan['target_differs']);
+        $this->expectRefusal(fn () => $this->migration($this->simple(), $this->database())->run(), '--prune');
+        self::assertSame('Edited in the database', $this->database()->readRows(['thing-01' => null])['thing-01']['name']);
+        self::assertTrue($this->database()->hasKey('thing-99'));
+        self::assertNull($this->state()->readLock(), 'The refused run let go of the lock it took');
+
+        // A plain verify (what `run` does after the copy) doesn't prune either.
+        $verify = $this->migration($this->simple(), $this->database())->verify();
+        self::assertSame(0, $verify['pruned']);
+        self::assertTrue($this->database()->hasKey('thing-99'));
+    }
+
+    #[Test]
+    public function the_source_is_read_only_after_the_type_is_frozen(): void
+    {
+        $state = $this->state();
+        $source = new class (['folder' => "{$this->relative}/simple/" . self::TYPE . '.json']) extends SimpleStorage {
+            /** @var list<bool> */
+            public array $frozenOnRead = [];
+            public ?MigrationState $state = null;
+
+            public function getExistingKeys(): array
+            {
+                $this->frozenOnRead[] = $this->state?->readLock() !== null;
+
+                return parent::getExistingKeys();
+            }
+
+            public function readRows(array $rows, ?array &$fetched = null): array
+            {
+                $this->frozenOnRead[] = $this->state?->readLock() !== null;
+
+                return parent::readRows($rows, $fetched);
+            }
+        };
+        $source->replaceRows($this->fixture(4));
+        $source->state = $state;
+        $source->frozenOnRead = [];
+
+        self::assertTrue($this->migration($source, $this->database())->run()['ok']);
+
+        self::assertNotSame([], $source->frozenOnRead);
+        self::assertNotContains(false, $source->frozenOnRead, 'Every read of the source happened under the lock');
+    }
+
+    #[Test]
+    public function any_media_reads_the_media_folder_and_not_the_objects(): void
+    {
+        $db = $this->database();
+        $db->replaceRows($this->fixture(3));
+        self::assertFalse(MigrationTargets::anyMedia($db), 'No media folder at all');
+
+        $folder = (string) $db->getMediaPath('thing-02');
+        mkdir($folder, 0775, true);
+        self::assertFalse(MigrationTargets::anyMedia($db), 'An empty folder is no media');
+
+        file_put_contents($folder . '/photo.jpg', 'x');
+        self::assertTrue(MigrationTargets::anyMedia($db));
     }
 
     #[Test]

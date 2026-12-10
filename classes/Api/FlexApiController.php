@@ -1724,6 +1724,8 @@ class FlexApiController extends AbstractApiController
         $type = $this->getRouteParam($request, 'type');
         $directory = $this->resolveDirectory($type);
         $this->requireFlexPermission($request, $directory, 'update');
+        // Media files are part of what `migrate-storage` copies: frozen with the objects while it runs.
+        $this->assertNotMigrating($directory);
 
         $object = $this->resolveObject($directory, $request);
         $key = $object->getKey();
@@ -1794,6 +1796,8 @@ class FlexApiController extends AbstractApiController
         $type = $this->getRouteParam($request, 'type');
         $directory = $this->resolveDirectory($type);
         $this->requireFlexPermission($request, $directory, 'update');
+        // Media files are part of what `migrate-storage` copies: frozen with the objects while it runs.
+        $this->assertNotMigrating($directory);
 
         $object = $this->resolveObject($directory, $request);
         $key = $object->getKey();
@@ -2326,7 +2330,20 @@ class FlexApiController extends AbstractApiController
      */
     private function assertGenericWriteAllowed(FlexDirectory $directory): void
     {
-        // `migrate-storage` is moving this directory: 503 until it is done (see MigrationState).
+        $this->assertNotMigrating($directory);
+
+        if (in_array($directory->getFlexType(), self::DEDICATED_WRITE_ONLY_TYPES, true)) {
+            throw new \Grav\Plugin\Api\Exceptions\ForbiddenException(
+                "The '{$directory->getFlexType()}' directory must be modified through its dedicated API endpoint.",
+            );
+        }
+    }
+
+    /**
+     * `migrate-storage` is moving this directory: 503 until it is done (see MigrationState).
+     */
+    private function assertNotMigrating(FlexDirectory $directory): void
+    {
         $lock = \Grav\Plugin\FlexObjects\Migration\MigrationState::frozen($directory->getFlexType(), $this->grav);
         if ($lock !== null) {
             $e = new \Grav\Plugin\FlexObjects\Migration\StorageMigratingException($directory->getFlexType(), $lock);
@@ -2337,12 +2354,6 @@ class FlexApiController extends AbstractApiController
                 ['Retry-After' => (string)\Grav\Plugin\FlexObjects\Migration\StorageMigratingException::RETRY_AFTER],
                 null,
                 \Grav\Plugin\FlexObjects\Migration\StorageMigratingException::CODE,
-            );
-        }
-
-        if (in_array($directory->getFlexType(), self::DEDICATED_WRITE_ONLY_TYPES, true)) {
-            throw new \Grav\Plugin\Api\Exceptions\ForbiddenException(
-                "The '{$directory->getFlexType()}' directory must be modified through its dedicated API endpoint.",
             );
         }
     }

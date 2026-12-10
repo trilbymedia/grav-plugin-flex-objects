@@ -189,13 +189,19 @@ final class MigrationTargets
     }
 
     /**
-     * Whether any object of a database directory has a media file.
+     * Whether any object of a database directory has a media file: a folder under the directory's media folder that
+     * isn't empty. Reads the media folder only, never the objects, so a large directory without media costs one
+     * `is_dir()`.
      */
     public static function anyMedia(DatabaseStorage $storage): bool
     {
-        foreach (array_keys($storage->getExistingKeys()) as $key) {
-            $dir = $storage->getMediaPath((string)$key);
-            if ($dir !== null && is_dir($dir) && (new FilesystemIterator($dir))->valid()) {
+        $base = $storage->getMediaPath();
+        if ($base === null || !is_dir($base)) {
+            return false;
+        }
+
+        foreach (new FilesystemIterator($base, FilesystemIterator::SKIP_DOTS) as $info) {
+            if ($info instanceof \SplFileInfo && $info->isDir() && !$info->isLink() && (new FilesystemIterator($info->getPathname()))->valid()) {
                 return true;
             }
         }
