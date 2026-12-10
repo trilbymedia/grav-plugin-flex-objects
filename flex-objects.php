@@ -14,11 +14,13 @@ use Grav\Events\FlexRegisterEvent;
 use Grav\Events\PermissionsRegisterEvent;
 use Grav\Events\PluginsLoadedEvent;
 use Grav\Framework\Acl\PermissionsReader;
+use Grav\Framework\Flex\FlexDeletePlan;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Framework\Flex\FlexForm;
 use Grav\Framework\Flex\Interfaces\FlexAuthorizeInterface;
 use Grav\Framework\Flex\Interfaces\FlexInterface;
+use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Form\Interfaces\FormInterface;
 use Grav\Framework\Route\Route;
 use Grav\Plugin\Api\PermissionResolver;
@@ -30,6 +32,7 @@ use Grav\Plugin\FlexObjects\FlexFormFactory;
 use Grav\Plugin\FlexObjects\Migration\MigrationState;
 use Grav\Plugin\FlexObjects\Migration\StorageMigratingException;
 use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
+use Grav\Plugin\FlexObjects\Trash\TrashManager;
 use Grav\Plugin\Form\Forms;
 use Grav\Plugin\FlexObjects\Flex;
 use Psr\Http\Message\ServerRequestInterface;
@@ -109,7 +112,19 @@ class FlexObjectsPlugin extends Plugin
                 ['onFlexObjectBeforeWrite', 1000]
             ],
             'onFlexObjectBeforeDelete' => [
-                ['onFlexObjectBeforeWrite', 1000]
+                ['onFlexObjectBeforeWrite', 1000],
+                // Last, so the trash copy is only written once nothing else refuses the delete.
+                ['onTrashBeforeDelete', -1000]
+            ],
+            // Trash: a delete and everything it cascades to go to the trash as one batch.
+            'onFlexDeletePlan' => [
+                ['onTrashDeletePlan', 0]
+            ],
+            'onFlexObjectAfterDelete' => [
+                ['onTrashAfterDelete', 1000]
+            ],
+            'onSchedulerInitialized' => [
+                ['onSchedulerInitialized', 0]
             ],
             'onApiSidebarItems' => [
                 ['onApiSidebarItems', 0]
@@ -180,6 +195,9 @@ class FlexObjectsPlugin extends Plugin
         // The database for database storage directories. A lazy service: the connection only
         // opens when a database directory is first used, so other sites never touch it.
         $this->grav['flex_db'] = static fn (Grav $grav): FlexDb => FlexDb::fromGrav($grav);
+
+        // The trash of directories with `trash` on (null when the site has no user data stream).
+        $this->grav['flex_trash'] = static fn (Grav $grav): ?TrashManager => TrashManager::fromGrav($grav);
 
         // `storage: database` in a blueprint or `data.storage: database` in site config. Registered before any
         // directory is read, here rather than in onPluginsInitialized, which CLI commands never fire.
@@ -463,6 +481,61 @@ class FlexObjectsPlugin extends Plugin
         if ($directory instanceof FlexDirectory) {
             MigrationState::assertWritable($directory->getFlexType(), $this->grav);
         }
+    }
+
+    /**
+     * [onFlexDeletePlan] Trash: open the batch of a delete.
+     *
+     * @param Event $event
+     */
+    public function onTrashDeletePlan(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['plan'] instanceof FlexDeletePlan && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onDeletePlan($event['plan'], $event['object']);
+        }
+    }
+
+    /**
+     * [onFlexObjectBeforeDelete:-1000] Trash: write the object's trash copy. Throws when it can't, so the object stays.
+     *
+     * @param Event $event
+     */
+    public function onTrashBeforeDelete(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onBeforeDelete($event['object']);
+        }
+    }
+
+    /**
+     * [onFlexObjectAfterDelete] Trash: the object is gone, its copy becomes a trash entry.
+     *
+     * @param Event $event
+     */
+    public function onTrashAfterDelete(Event $event): void
+    {
+        $trash = $this->grav['flex_trash'];
+        if ($trash instanceof TrashManager && $event['object'] instanceof FlexObjectInterface) {
+            $trash->onAfterDelete($event['object']);
+        }
+    }
+
+    /**
+     * [onSchedulerInitialized] Trash retention: the daily `flex-objects-trash` job purges expired batches.
+     *
+     * @param Event $event
+     */
+    public function onSchedulerInitialized(Event $event): void
+    {
+        $scheduler = $event['scheduler'] ?? null;
+        if (!is_object($scheduler) || !method_exists($scheduler, 'addFunction')) {
+            return;
+        }
+        $job = $scheduler->addFunction('Grav\\Plugin\\FlexObjects\\Trash\\TrashManager::scheduledSweep', [], 'flex-objects-trash');
+        $job->at('20 3 * * *');
+        $job->backlink('flex-objects');
     }
 
     /**
@@ -773,6 +846,12 @@ class FlexObjectsPlugin extends Plugin
 
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);
+        // Trash, before the {key} routes it would otherwise be taken for.
+        $routes->get('/flex-objects/{type}/trash', [$controller, 'trashList']);
+        $routes->delete('/flex-objects/{type}/trash', [$controller, 'trashEmpty']);
+        $routes->get('/flex-objects/{type}/trash/{id}', [$controller, 'trashShow']);
+        $routes->delete('/flex-objects/{type}/trash/{id}', [$controller, 'trashPurge']);
+        $routes->post('/flex-objects/{type}/trash/{id}/restore', [$controller, 'trashRestore']);
         $routes->get('/flex-objects/{type}/export', [$controller, 'export']);
         $routes->get('/flex-objects/{type}/count', [$controller, 'count']);
         $routes->post('/flex-objects/{type}/batch', [$controller, 'batch']);

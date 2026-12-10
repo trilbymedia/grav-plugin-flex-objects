@@ -157,11 +157,11 @@ class BuilderControllerTest extends TestCase
         $controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true));
 
         $this->granted = ['api.access', 'api.config.write'];
-        self::assertSame([], $this->json($controller->directories($this->request([])))['meta']['features']);
+        self::assertSame(['trash'], $this->json($controller->directories($this->request([])))['meta']['features']);
 
         $this->super = true;
-        self::assertSame(['builder'], $this->json($controller->directories($this->request([])))['meta']['features']);
-        self::assertSame([], $this->json($controller->directories($this->request([], ['api.access', 'admin.super'])))['meta']['features']);
+        self::assertSame(['trash', 'builder'], $this->json($controller->directories($this->request([])))['meta']['features']);
+        self::assertSame(['trash'], $this->json($controller->directories($this->request([], ['api.access', 'admin.super'])))['meta']['features']);
     }
 
     /**

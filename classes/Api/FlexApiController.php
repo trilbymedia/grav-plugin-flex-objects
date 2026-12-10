@@ -30,6 +30,7 @@ class FlexApiController extends AbstractApiController
     use TranslatesAdminLabels;
     use ServesRelations;
     use ChecksDeletes;
+    use ServesTrash;
 
     /**
      * Admin-config keys whose string values are user-facing labels and should
@@ -244,7 +245,7 @@ class FlexApiController extends AbstractApiController
         }
 
         // Collection builder: offered to super admins who may also save the plugin config.
-        $features = [];
+        $features = ['trash'];
         if ($isSuper && $this->mayWritePluginConfig($request)) {
             $features[] = 'builder';
             $builder = new \Grav\Plugin\FlexObjects\Builder\BlueprintBuilder(new \Grav\Plugin\FlexObjects\Builder\BuilderSite($this->grav));
@@ -463,6 +464,7 @@ class FlexApiController extends AbstractApiController
         $data['export']['formats'] = $data['can']['export'] ? ExportWriter::FORMATS : [];
         $data['media'] = ['per_object' => $this->supportsObjectMedia($directory)];
         $data['relations'] = $this->relationsMetadata($directory, $request);
+        $data['trash'] = $this->trashMetadata($directory, $request);
         $data['doctor'] = $this->isSuperWithinScope($request) ? $this->doctorItems($directory) : [];
 
         return ApiResponse::create($data);
@@ -1303,19 +1305,24 @@ class FlexApiController extends AbstractApiController
             return $this->refusalResponse($refusal);
         }
         try {
-            $object->delete();
+            // To the trash when the directory has one, unless `?permanent=1`.
+            $trashEntry = $this->deleteToTrash($object, $this->isPermanentDelete($request));
         } catch (FlexRestrictException $e) {
             return $this->refusalResponse($this->refusalFromException($e, $object, $request));
         }
 
         $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
 
-        return ApiResponse::noContent(
-            $this->invalidationHeaders([
-                'flex-objects:' . $type . ':list',
-                'flex-objects:' . $type . ':delete:' . $key,
-            ]),
-        );
+        $headers = $this->invalidationHeaders([
+            'flex-objects:' . $type . ':list',
+            'flex-objects:' . $type . ':delete:' . $key,
+        ]);
+        if ($trashEntry !== null) {
+            // The trash entry that restores this delete (with everything it cascaded to).
+            $headers['X-Flex-Trash-Entry'] = $trashEntry;
+        }
+
+        return ApiResponse::noContent($headers);
     }
 
     /**
@@ -1426,6 +1433,7 @@ class FlexApiController extends AbstractApiController
         )));
 
         $data = [];
+        $permanent = $action === 'delete' && ($body['permanent'] ?? false) === true;
         if ($action === 'update') {
             $data = $body['data'] ?? null;
             if (!is_array($data) || $data === []) {
@@ -1473,10 +1481,15 @@ class FlexApiController extends AbstractApiController
                         $results[] = $refused($key, $refusal);
                         continue;
                     }
-                    $object->delete();
+                    $trashEntry = $this->deleteToTrash($object, $permanent);
                     $planned += $plan['writes'];
                     $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
                     $invalidates[] = 'flex-objects:' . $type . ':delete:' . $key;
+                    if ($trashEntry !== null) {
+                        $results[] = ['key' => $key, 'ok' => true, 'trash' => $trashEntry];
+                        $ok++;
+                        continue;
+                    }
                 } else {
                     $this->assertRelationChangesAllowed($directory, $object, $data, $request);
                     $object->update($data, $this->collectRemovedMediaFiles($object, $data));
