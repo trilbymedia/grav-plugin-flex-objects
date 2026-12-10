@@ -382,7 +382,8 @@ final class TrashStore
      */
     private function writeJson(string $file, array $data): void
     {
-        $tmp = $file . '.tmp';
+        // A name of its own per write, so two writes of the same entry never share a temporary file.
+        $tmp = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
         $json = json_encode($data, self::JSON_FLAGS | JSON_THROW_ON_ERROR);
         if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
             @unlink($tmp);

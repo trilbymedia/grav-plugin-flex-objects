@@ -139,7 +139,8 @@ trait ServesTrash
     /**
      * POST /flex-objects/{type}/trash/{id}/restore — Body `{ scope: "batch" | "entry" }` (default `batch`).
      *
-     * 200 `{ restored, relinked, skipped, dangling, lost }`; 409 `flex_trash_conflict` (`conflicts`), `flex_trash_dangling`
+     * 200 `{ restored, relinked, skipped, dangling, lost, failed }` (`failed`: parts of restored objects that are not back
+     * yet, `media` or `relink`; their entries stay in the trash); 409 `flex_trash_conflict` (`conflicts`), `flex_trash_dangling`
      * (`missing`) or `flex_trash_unavailable` (`types`); 403 `flex_trash_forbidden` (`types`); 500
      * `flex_trash_restore_failed` (`restored`).
      */
@@ -155,11 +156,17 @@ trait ServesTrash
             throw new ApiException(400, 'Bad Request', "Restore scope must be 'batch' or 'entry'.");
         }
 
+        $label = function (array $item) use ($trash, $request): string {
+            $itemDirectory = $this->getFlex()->getDirectory((string) $item['type']);
+
+            return $itemDirectory !== null ? $this->trashLabel($itemDirectory, $trash, $item, $request) : (string) $item['key'];
+        };
         try {
-            $result = $trash->restore($directory->getFlexType(), (string) $entry['id'], $scope, $this->trashMay($request));
+            $result = $trash->restore($directory->getFlexType(), (string) $entry['id'], $scope, $this->trashMay($request), $label);
         } catch (TrashException $e) {
             return $this->trashRefusal($e);
         }
+        $result = $this->visibleRestoreResult($result, $request);
 
         // One list tag per directory written to: a batch can hold hundreds of objects.
         $tags = [];
@@ -168,6 +175,37 @@ trait ServesTrash
         }
 
         return ApiResponse::create($result, 200, $this->invalidationHeaders(array_keys($tags)));
+    }
+
+    /**
+     * The parts of a restore result about other directories, as the caller may see them: re-links it skipped and
+     * objects that were lost only from directories it may list, and relations that point at objects that are gone
+     * only when it may see the relation field and list the directory it points at.
+     *
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private function visibleRestoreResult(array $result, ServerRequestInterface $request): array
+    {
+        $listable = [];
+        $mayList = function (string $type) use (&$listable, $request): bool {
+            return $listable[$type] ??= $this->mayList($this->getFlex()->getDirectory($type), $request);
+        };
+
+        foreach (['skipped', 'lost', 'failed'] as $part) {
+            $result[$part] = array_values(array_filter((array) ($result[$part] ?? []), static fn (array $item): bool => $mayList((string) $item['type'])));
+        }
+        $result['dangling'] = array_values(array_filter((array) ($result['dangling'] ?? []), function (array $item) use ($mayList, $request): bool {
+            $directory = $this->getFlex()->getDirectory((string) $item['type']);
+            $relation = $directory?->getRelation((string) $item['relation']);
+            if ($relation === null || !$mayList((string) $item['type']) || !$mayList($relation->targetType)) {
+                return false;
+            }
+
+            return !$this->fieldInfo($directory, $request)['access']->isBlocked($relation->field);
+        }));
+
+        return $result;
     }
 
     /**
@@ -353,20 +391,24 @@ trait ServesTrash
 
     /**
      * The permission check the trash runs for each type a restore or purge writes to: the generic routes' rules
-     * (no accounts, groups or pages), the API key scope cap, and the directory permission.
+     * (no accounts, groups or pages), the API key scope cap, and the directory permission. A re-link also names the
+     * relation field it writes, which the caller must be able to see, as a delete never clears one it can't.
      *
-     * @return \Closure(string, string): bool
+     * @return \Closure(string, string, ?string=): bool
      */
     private function trashMay(ServerRequestInterface $request): \Closure
     {
-        return function (string $action, string $type) use ($request): bool {
+        return function (string $action, string $type, ?string $field = null) use ($request): bool {
             $directory = $this->getFlex()->getDirectory($type);
             if ($directory === null || !$directory->isEnabled()
                 || in_array($type, self::DEDICATED_WRITE_ONLY_TYPES, true) || in_array($type, self::DEDICATED_ONLY_TYPES, true)) {
                 return false;
             }
+            if (!$this->hasFlexPermission($request, $directory, $action)) {
+                return false;
+            }
 
-            return $this->hasFlexPermission($request, $directory, $action);
+            return $field === null || !$this->fieldInfo($directory, $request)['access']->isBlocked($field);
         };
     }
 

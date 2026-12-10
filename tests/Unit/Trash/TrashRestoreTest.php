@@ -165,6 +165,105 @@ class TrashRestoreTest extends TrashTestCase
     }
 
     #[Test]
+    public function media_that_cant_be_copied_back_keeps_the_entry_until_a_second_restore_finishes(): void
+    {
+        $this->seed();
+        file_put_contents($this->mediaFolder('books', 'hobbit') . '/cover.png', 'png-bytes');
+        $this->delete('books', 'hobbit');
+        $entry = $this->entryOf('books', 'hobbit');
+        $copy = (string) $this->trash->store()->mediaPath('books', $entry['id']) . '/cover.png';
+        chmod($copy, 0);
+
+        try {
+            $result = $this->trash->restore('books', $entry['id']);
+        } finally {
+            chmod($copy, 0644);
+        }
+
+        // Everything is back but the book's media, whose copy stays in the trash with its entry.
+        self::assertSame(3, count($result['restored']));
+        self::assertSame([['type' => 'books', 'key' => 'hobbit', 'part' => 'media']], array_map(static fn (array $f): array => array_intersect_key($f, ['type' => 1, 'key' => 1, 'part' => 1]), $result['failed']));
+        self::assertNotNull($this->get('books', 'hobbit'));
+        self::assertSame(['books/hobbit'], $this->trashed());
+        self::assertFileExists($copy);
+        self::assertFileDoesNotExist($this->mediaFolder('books', 'hobbit') . '/cover.png');
+
+        // Again: the book is its own, not a conflict, and only the media is copied.
+        $again = $this->trash->restore('books', $entry['id']);
+        self::assertSame([], $again['failed']);
+        self::assertSame([], $this->trashed());
+        self::assertSame('png-bytes', file_get_contents($this->mediaFolder('books', 'hobbit') . '/cover.png'));
+    }
+
+    #[Test]
+    public function a_relink_that_cant_be_saved_stays_in_the_trash_until_a_second_restore_finishes(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'tolkien');
+        $entry = $this->entryOf('authors', 'tolkien');
+
+        $events = \Grav\Common\Grav::instance()['events'];
+        $stop = static function (\RocketTheme\Toolbox\Event\Event $e): void {
+            if ($e['object']->getFlexType() === 'books' && $e['object']->getKey() === 'lotr') {
+                throw new \RuntimeException('locked');
+            }
+        };
+        $events->addListener('onFlexObjectBeforeSave', $stop, 100);
+        try {
+            $result = $this->trash->restore('authors', $entry['id']);
+        } finally {
+            $events->removeListener('onFlexObjectBeforeSave', $stop);
+        }
+
+        self::assertSame([['type' => 'authors', 'key' => 'tolkien']], $result['restored']);
+        self::assertSame([['type' => 'books', 'key' => 'hobbit', 'relation' => 'author']], $result['relinked']);
+        self::assertSame(['books', 'lotr', 'relink', 'author'], [$result['failed'][0]['type'], $result['failed'][0]['key'], $result['failed'][0]['part'], $result['failed'][0]['relation']]);
+        self::assertSame(['authors/tolkien'], $this->trashed(), 'The entry stays with the re-link it still owes');
+        self::assertSame(['lotr'], array_column($this->entryOf('authors', 'tolkien')['nullified'], 'key'));
+
+        $again = $this->trash->restore('authors', $entry['id']);
+        self::assertSame([], $again['failed']);
+        self::assertSame([['type' => 'books', 'key' => 'lotr', 'relation' => 'author']], $again['relinked']);
+        self::assertSame('tolkien', $this->get('books', 'lotr')?->getNestedProperty('author'));
+        self::assertSame([], $this->trashed());
+    }
+
+    #[Test]
+    public function a_conflict_names_the_object_with_the_label_the_caller_passes(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'tolkien');
+        $entry = $this->entryOf('authors', 'tolkien');
+        $this->put('authors', 'tolkien', ['name' => 'Someone else']);
+
+        try {
+            $this->trash->restore('authors', $entry['id'], 'batch', null, static fn (array $item): string => 'seen:' . $item['key']);
+            self::fail('Restored over a live object');
+        } catch (TrashException $e) {
+            self::assertSame('seen:tolkien', $e->getDetails()['conflicts'][0]['label']);
+            self::assertStringContainsString('seen:tolkien', $e->getMessage());
+        }
+    }
+
+    #[Test]
+    public function a_relink_names_the_field_it_writes_for_the_permission_check(): void
+    {
+        $this->seed();
+        $this->delete('authors', 'herbert');
+        $seen = [];
+        $may = static function (string $action, string $type, ?string $field = null) use (&$seen): bool {
+            $seen[] = [$action, $type, $field];
+
+            return $field !== 'author';
+        };
+
+        $result = $this->trash->restore('authors', $this->entryOf('authors', 'herbert')['id'], 'batch', $may);
+
+        self::assertContains(['update', 'books', 'author'], $seen);
+        self::assertSame([['type' => 'books', 'key' => 'dune', 'relation' => 'author', 'reason' => 'forbidden']], $result['skipped']);
+    }
+
+    #[Test]
     public function restored_relations_to_objects_that_are_gone_are_reported_as_dangling(): void
     {
         $this->seed();

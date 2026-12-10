@@ -270,7 +270,9 @@ tools:
       scope `entry` only this entry is restored. The result lists what was
       `restored`, what was `relinked`, what was `skipped` (with a reason, such
       as the field having a new value) and any relation keys that point at
-      objects that no longer exist (`dangling`). Fails with a 409 when an
+      objects that no longer exist (`dangling`). `failed` lists media or
+      re-links that could not be written; their entry stays in the trash and
+      restoring it again finishes the job. Fails with a 409 when an
       object with the same key exists again (`flex_trash_conflict`); nothing
       is restored then. `id` is an entry's id from list_trash.
     method: POST

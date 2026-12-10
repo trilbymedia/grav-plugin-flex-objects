@@ -66,9 +66,12 @@ class TrashCaptureTest extends TrashTestCase
         self::assertSame([0, 1, 1], [$root['depth'], $r1['depth'], $r2['depth']]);
         self::assertSame([3, 3, 3], [$root['batch_size'], $r1['batch_size'], $r2['batch_size']]);
         self::assertSame(['type' => 'books', 'key' => 'hobbit', 'label' => 'The Hobbit'], $r1['batch_root']);
-        // A note has no trash: it is gone for good, and the root says so.
-        self::assertSame([['type' => 'notes', 'key' => 'n1']], $root['lost']);
-        self::assertSame([], $r1['lost']);
+        // A note has no trash: it is gone for good, and the first entry written says so (core deletes the cascaded
+        // objects before the root).
+        $holders = array_values(array_filter([$root, $r1, $r2], static fn (array $e): bool => $e['lost'] !== []));
+        self::assertCount(1, $holders);
+        self::assertSame([['type' => 'notes', 'key' => 'n1']], $holders[0]['lost']);
+        self::assertFalse($holders[0]['root']);
         // The database row, whole.
         self::assertSame(['title' => 'Great', 'book' => 'hobbit'], $r1['row']);
         self::assertSame($root['id'], $this->trash->entryFor('books', 'hobbit'));
@@ -107,6 +110,32 @@ class TrashCaptureTest extends TrashTestCase
         self::assertSame([['type' => 'notes', 'key' => 'n1']], $heads[0]['lost']);
         self::assertFalse($heads[0]['root']);
         self::assertSame($heads[0]['id'], $this->trash->entryFor('books', 'hobbit'));
+    }
+
+    #[Test]
+    public function a_cascade_that_stops_half_way_keeps_what_it_recorded(): void
+    {
+        $this->seed();
+        $events = \Grav\Common\Grav::instance()['events'];
+        $stop = static function (\RocketTheme\Toolbox\Event\Event $e): void {
+            if ($e['object']->getFlexType() === 'reviews' && $e['object']->getKey() === 'r2') {
+                throw new \RuntimeException('storage error');
+            }
+        };
+        $events->addListener('onFlexObjectBeforeDelete', $stop, 100);
+        try {
+            $this->delete('books', 'hobbit');
+            self::fail('The delete should have stopped');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('storage error', $e->getMessage());
+        } finally {
+            $events->removeListener('onFlexObjectBeforeDelete', $stop);
+        }
+
+        // The book is still there; the review deleted before the stop is in the trash and carries the batch's record.
+        self::assertNotNull($this->get('books', 'hobbit'));
+        self::assertSame(['reviews/r1'], $this->trashed());
+        self::assertSame([['type' => 'notes', 'key' => 'n1']], $this->entryOf('reviews', 'r1')['lost']);
     }
 
     #[Test]

@@ -165,6 +165,14 @@ class TrashApiTest extends TrashTestCase
         self::assertSame('flex_trash_conflict', $body['code']);
         self::assertSame([['type' => 'authors', 'key' => 'tolkien', 'label' => 'J.R.R. Tolkien']], $body['conflicts']);
 
+        // The label comes from the stored row as the caller may see it, never the label stored at delete time.
+        $stored = $this->entryOf('authors', 'tolkien');
+        $stored['label'] = 'Stored label with hidden data';
+        $this->trash->store()->update($stored);
+        $body = $this->json($this->call('trashRestore', ['type' => 'authors', 'id' => $id], [], []));
+        self::assertSame('J.R.R. Tolkien', $body['conflicts'][0]['label']);
+        self::assertStringNotContainsString('hidden data', $body['detail']);
+
         $this->trash->withoutTrash(fn () => $this->delete('authors', 'tolkien'));
         $response = $this->call('trashRestore', ['type' => 'authors', 'id' => $id], [], ['scope' => 'batch']);
         self::assertSame(200, $response->getStatusCode());
@@ -192,8 +200,25 @@ class TrashApiTest extends TrashTestCase
         self::assertSame(['code' => 'flex_trash_forbidden', 'types' => ['reviews']], array_intersect_key($this->json($response), ['code' => 1, 'types' => 1]));
 
         $this->granted = ['api.access', 'flex.books.create', 'flex.reviews.create'];
-        self::assertSame(200, $this->statusOf('trashRestore', ['type' => 'books', 'id' => $id]));
+        $response = $this->call('trashRestore', ['type' => 'books', 'id' => $id]);
+        self::assertSame(200, $response->getStatusCode());
         self::assertNotNull($this->get('reviews', 'r1'));
+        self::assertSame([], $this->json($response)['data']['lost'], 'The lost note is in a directory this caller may not list');
+    }
+
+    #[Test]
+    public function a_relink_needs_the_relation_field_to_be_visible_to_the_caller(): void
+    {
+        $this->seed();
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.update', 'flex.books.list'];
+        $method = new ReflectionMethod(FlexApiController::class, 'trashMay');
+        $may = $method->invoke($this->controller(), $this->request());
+
+        self::assertTrue($may('update', 'books'));
+        self::assertTrue($may('update', 'books', 'author'));
+        self::assertFalse($may('update', 'books', 'internal'), 'A security@ field the caller fails is never written for it');
+        self::assertFalse($may('update', 'books', 'secret'));
     }
 
     #[Test]

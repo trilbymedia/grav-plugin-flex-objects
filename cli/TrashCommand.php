@@ -141,6 +141,15 @@ class TrashCommand extends ConsoleCommand
         foreach ($result['lost'] as $item) {
             $io->writeln("  <comment>deleted for good with it</comment>: {$item['type']}/{$item['key']}");
         }
+        foreach ($result['failed'] as $item) {
+            $what = $item['part'] === 'relink' ? "re-link {$item['relation']}" : $item['part'];
+            $io->writeln("  <error>not back yet</error>: {$item['type']}/{$item['key']} ({$what}): {$item['message']}");
+        }
+        if ($result['failed'] !== []) {
+            $io->warning(sprintf('Restored %d item(s), but %d part(s) are not back yet. Their entries stay in the trash; run the restore again to finish.', count($result['restored']), count($result['failed'])));
+
+            return 1;
+        }
         $io->success(sprintf('Restored %d item(s).', count($result['restored'])));
 
         return 0;

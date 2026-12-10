@@ -31,9 +31,9 @@ use function usort;
  * Capturing: core fires `onFlexDeletePlan` once per top-level delete, then `onFlexObjectBeforeDelete` and
  * `onFlexObjectAfterDelete` for the object and every object the delete cascades to. Before each object of a directory
  * with trash is deleted, its stored row and a copy of its media are written to the {@see TrashStore}; when that fails
- * the listener throws and the object stays. One delete and everything it cascades to share a batch; the batch's head
- * entry (the object itself, or the first entry written when its own directory has no trash) also records the
- * references the delete cleared (`nullified`) and the cascaded objects of directories without trash (`lost`).
+ * the listener throws and the object stays. One delete and everything it cascades to share a batch; the first entry
+ * of the batch written also records the references the delete cleared (`nullified`) and the cascaded objects of
+ * directories without trash (`lost`), so they are kept even when the cascade stops before the root is deleted.
  *
  * Restoring writes the rows back through `createObject()` and `save()`, so the usual events and hooks run, copies the
  * media back and re-links the cleared references that are still empty. Permissions are the caller's business: the API
@@ -52,10 +52,10 @@ final class TrashManager
     /** A pending entry older than this belongs to a delete that never finished. */
     private const PENDING_TTL = 3600;
 
-    /** @var array{id: string, root: string, members: array<string, int>, size: int, root_trashed: bool, head: ?string, nullified: list<array<string, mixed>>, lost: list<array{type: string, key: string}>, batch_root: array{type: string, key: string, label: string}}|null */
+    /** @var array{id: string, root: string, members: array<string, int>, size: int, root_trashed: bool, head: ?string, info: ?string, nullified: list<array<string, mixed>>, lost: list<array{type: string, key: string}>, batch_root: array{type: string, key: string, label: string}}|null */
     private ?array $batch = null;
     private int $skip = 0;
-    /** @var array<string, array{type: string, id: string, head: bool, root: string}> Pending entries by object id. */
+    /** @var array<string, array{type: string, id: string, head: bool, info: bool, root: string}> Pending entries by object id. */
     private array $pending = [];
     /** @var array<string, string> Head entry of the last trashed delete, by the deleted object's id. */
     private array $heads = [];
@@ -228,6 +228,7 @@ final class TrashManager
             'size' => count($members),
             'root_trashed' => isset($members[$rootId]),
             'head' => null,
+            'info' => null,
             'nullified' => $nullified,
             'lost' => $lost,
             'batch_root' => ['type' => $object->getFlexType(), 'key' => (string)$object->getKey(), 'label' => self::label($object)],
@@ -257,8 +258,17 @@ final class TrashManager
 
         // A copy left by an earlier attempt to delete the same object in this request.
         if (isset($this->pending[$objectId])) {
-            $this->store->discard($type, $this->pending[$objectId]['id']);
+            $old = $this->pending[$objectId];
+            $this->store->discard($type, $old['id']);
             unset($this->pending[$objectId]);
+            if ($this->batch !== null) {
+                if ($this->batch['head'] === $old['id']) {
+                    $this->batch['head'] = null;
+                }
+                if ($this->batch['info'] === $old['id']) {
+                    $this->batch['info'] = null;
+                }
+            }
         }
 
         $id = TrashStore::newId();
@@ -269,6 +279,12 @@ final class TrashManager
             $head = $isRoot ? $batch['root_trashed'] : (!$batch['root_trashed'] && $batch['head'] === null);
             if ($head) {
                 $this->batch['head'] = $id;
+            }
+            // The cleared references and lost objects go with the first entry written: core deletes the cascaded
+            // objects before the root, so a cascade that stops half way still leaves them in the trash.
+            $info = $batch['info'] === null;
+            if ($info) {
+                $this->batch['info'] = $id;
             }
         } else {
             $batch = [
@@ -282,6 +298,7 @@ final class TrashManager
             $depth = 0;
             $isRoot = true;
             $head = true;
+            $info = true;
         }
 
         $storage = $directory->getStorage();
@@ -330,13 +347,13 @@ final class TrashManager
             'row' => $row,
             'created_timestamp' => isset($meta['created_timestamp']) ? (int)$meta['created_timestamp'] : null,
             'media' => false,
-            'nullified' => $head ? $batch['nullified'] : [],
-            'lost' => $head ? $batch['lost'] : [],
+            'nullified' => $info ? $batch['nullified'] : [],
+            'lost' => $info ? $batch['lost'] : [],
         ];
 
         // Throws when the copy can't be written: the delete doesn't happen.
         $this->store->begin($entry, $media, $exclude);
-        $this->pending[$objectId] = ['type' => $type, 'id' => $id, 'head' => $head, 'root' => $batch['root']];
+        $this->pending[$objectId] = ['type' => $type, 'id' => $id, 'head' => $head, 'info' => $info, 'root' => $batch['root']];
     }
 
     /**
@@ -404,7 +421,40 @@ final class TrashManager
      */
     public function batchEntries(string $batch): array
     {
-        $list = array_values(array_filter($this->store->entries(), static fn (array $entry): bool => ($entry['batch'] ?? null) === $batch));
+        return self::restoreOrder(array_values(array_filter($this->store->entries(), static fn (array $entry): bool => ($entry['batch'] ?? null) === $batch)));
+    }
+
+    /**
+     * Entries of several batches from one read of the store, each batch in restore order.
+     *
+     * @param list<string> $ids
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function batchesOf(array $ids): array
+    {
+        $want = array_fill_keys($ids, true);
+        $grouped = [];
+        foreach ($this->store->entries() as $entry) {
+            $batch = (string)($entry['batch'] ?? '');
+            if (isset($want[$batch])) {
+                $grouped[$batch][] = $entry;
+            }
+        }
+        foreach ($grouped as $batch => $list) {
+            $grouped[$batch] = self::restoreOrder($list);
+        }
+
+        return $grouped;
+    }
+
+    /**
+     * The root, then the cascaded entries shallowest first.
+     *
+     * @param list<array<string, mixed>> $list
+     * @return list<array<string, mixed>>
+     */
+    private static function restoreOrder(array $list): array
+    {
         usort($list, static fn (array $a, array $b): int => [empty($a['root']) ? 1 : 0, (int)($a['depth'] ?? 0), $a['deleted_at'] ?? 0, $a['id']]
             <=> [empty($b['root']) ? 1 : 0, (int)($b['depth'] ?? 0), $b['deleted_at'] ?? 0, $b['id']]);
 
@@ -452,13 +502,20 @@ final class TrashManager
     /**
      * Restore an entry with its batch (`batch`) or on its own (`entry`).
      *
-     * @param (Closure(string, string): bool)|null $may `$may(action, type)` with action `create` or `update`; null allows everything.
-     * @return array{restored: list<array{type: string, key: string}>, relinked: list<array{type: string, key: string, relation: string}>, skipped: list<array{type: string, key: string, relation: string, reason: string}>, dangling: list<array{type: string, key: string, relation: string, keys: list<string>}>, lost: list<array{type: string, key: string}>}
+     * An entry leaves the trash only once everything of it is back: the object, its media and the re-links it
+     * carries. When the object is saved but its media can't be copied, or a re-link can't be saved, the entry stays,
+     * marked as written back, and `failed` says what is missing; restoring it again finishes the job without
+     * counting its own object as a conflict.
+     *
+     * @param (Closure(string, string, ?string=): bool)|null $may `$may(action, type, field)` with action `create` or `update`, and for a re-link the relation field it writes; null allows everything.
+     * @param (Closure(array<string, mixed>): string)|null $label The label of an entry as the caller may see it, for conflicts; the stored label when null.
+     * @return array{restored: list<array{type: string, key: string}>, relinked: list<array{type: string, key: string, relation: string}>, skipped: list<array{type: string, key: string, relation: string, reason: string}>, dangling: list<array{type: string, key: string, relation: string, keys: list<string>}>, lost: list<array{type: string, key: string}>, failed: list<array{type: string, key: string, part: string, relation?: string, message: string}>}
      * @throws TrashException
      */
-    public function restore(string $type, string $id, string $scope = 'batch', ?Closure $may = null): array
+    public function restore(string $type, string $id, string $scope = 'batch', ?Closure $may = null, ?Closure $label = null): array
     {
         $may ??= static fn (): bool => true;
+        $label ??= static fn (array $item): string => (string)($item['label'] ?? $item['key']);
         $entry = $this->store->read($type, $id) ?? throw TrashException::notFound($type, $id);
         $batch = $this->batchEntries((string)$entry['batch']);
         $entries = $scope === 'entry' ? [$entry] : $batch;
@@ -482,11 +539,11 @@ final class TrashManager
             throw new TrashException(403, TrashException::FORBIDDEN, 'Restoring needs permission to create items in: ' . implode(', ', $denied) . '.', ['types' => $denied]);
         }
 
-        // Nothing is restored over a live object.
+        // Nothing is restored over a live object (one an earlier restore already wrote back is its own).
         $conflicts = [];
         foreach ($entries as $item) {
-            if ($this->isLive($directories[$item['type']], $item)) {
-                $conflicts[] = ['type' => $item['type'], 'key' => $item['key'], 'label' => (string)($item['label'] ?? $item['key'])];
+            if (!self::isWrittenBack($item) && $this->isLive($directories[$item['type']], $item)) {
+                $conflicts[] = ['type' => $item['type'], 'key' => $item['key'], 'label' => $label($item)];
             }
         }
         if ($conflicts) {
@@ -522,18 +579,25 @@ final class TrashManager
         }
 
         $restored = [];
+        $failed = [];
+        /** @var array<string, true> $done Entries whose object and media are back. */
         $done = [];
         foreach ($entries as $item) {
             try {
-                $this->writeBack($directories[$item['type']], $item);
+                $problem = $this->writeBack($directories[$item['type']], $item);
             } catch (Throwable $e) {
-                $this->keepBatchInfo($batch, $done, $nullified, $lost);
+                $this->settle($batch, $done, $nullified, $lost);
 
-                throw new TrashException(500, TrashException::RESTORE_FAILED, sprintf('Restoring stopped at %s/%s: %s. Restored before it: %d item(s); the rest is still in the trash, and restoring again finishes the job.', $item['type'], $item['key'], $e->getMessage(), count($restored)), ['restored' => $restored], $e);
+                throw new TrashException(500, TrashException::RESTORE_FAILED, sprintf('Restoring stopped at %s/%s: %s. Restored before it: %d item(s); the rest is still in the trash, and restoring again finishes the job.', $item['type'], $item['key'], $e->getMessage(), count($restored)), ['restored' => $restored, 'failed' => $failed], $e);
             }
-            $this->store->remove((string)$item['type'], (string)$item['id']);
             $restored[] = ['type' => (string)$item['type'], 'key' => (string)$item['key']];
-            $done[$item['id']] = true;
+            if ($problem === null) {
+                $done[$item['id']] = true;
+            } else {
+                // The object is back, its media is not: the entry keeps the media copy for the next try.
+                $failed[] = ['type' => (string)$item['type'], 'key' => (string)$item['key'], 'part' => 'media', 'message' => $problem];
+                $this->markWrittenBack($item, false);
+            }
         }
 
         // Re-link the references the delete cleared, to the objects that are back.
@@ -544,10 +608,18 @@ final class TrashManager
         $relinked = [];
         $skipped = [];
         $open = [];
+        $unsaved = false;
         foreach ($nullified as $item) {
             $result = $this->relink($item, $back, $may);
             if ($result === null) {
                 $open[] = $item;
+                continue;
+            }
+            if ($result['skipped'] === 'failed') {
+                // Kept for the next restore, like a key still in the trash.
+                $failed[] = ['type' => (string)$item['type'], 'key' => (string)$item['key'], 'part' => 'relink', 'relation' => (string)$item['relation'], 'message' => (string)($result['message'] ?? '')];
+                $open[] = $item;
+                $unsaved = true;
                 continue;
             }
             if ($result['skipped'] !== null) {
@@ -559,7 +631,18 @@ final class TrashManager
                 $open[] = ['removed' => $result['open']] + $item;
             }
         }
-        $this->keepBatchInfo($batch, $done, $open, $lost);
+
+        // A re-link that couldn't be saved needs an entry to stay in the trash with it: keep one of the restored ones.
+        if ($unsaved && count($done) === count($batch)) {
+            foreach ($entries as $item) {
+                if (isset($done[$item['id']])) {
+                    unset($done[$item['id']]);
+                    $this->markWrittenBack($item, true);
+                    break;
+                }
+            }
+        }
+        $this->settle($batch, $done, $open, $lost);
 
         // Relations of the restored objects that point at objects that are gone.
         $dangling = [];
@@ -572,23 +655,77 @@ final class TrashManager
             }
         }
 
-        return ['restored' => $restored, 'relinked' => $relinked, 'skipped' => $skipped, 'dangling' => $dangling, 'lost' => $lost];
+        return ['restored' => $restored, 'relinked' => $relinked, 'skipped' => $skipped, 'dangling' => $dangling, 'lost' => $lost, 'failed' => $failed];
     }
 
     /**
-     * Write one entry back as a new object with its old key, then its media.
+     * Remove the entries that are fully back, and move the batch's open re-links and lost list onto one that stays.
+     *
+     * @param list<array<string, mixed>> $batch
+     * @param array<string, true> $done
+     * @param list<array<string, mixed>> $nullified
+     * @param list<array<string, mixed>> $lost
+     */
+    private function settle(array $batch, array $done, array $nullified, array $lost): void
+    {
+        foreach ($batch as $item) {
+            if (isset($done[$item['id']])) {
+                $this->store->remove((string)$item['type'], (string)$item['id']);
+            }
+        }
+        $this->keepBatchInfo(array_map(fn (array $e): array => $this->store->read((string)$e['type'], (string)$e['id']) ?? $e, $batch), $done, $nullified, $lost);
+    }
+
+    /**
+     * Note on an entry that stays in the trash that its object was written back (and whether its media was).
+     *
+     * @param array<string, mixed> $item
+     */
+    private function markWrittenBack(array $item, bool $media): void
+    {
+        $current = $this->store->read((string)$item['type'], (string)$item['id']) ?? $item;
+        $current['written_back'] = ['object' => true, 'media' => $media];
+        try {
+            $this->store->update($current);
+        } catch (Throwable) {
+            // The entry stays as it was; a later restore then sees its object as a conflict, which is safe.
+        }
+    }
+
+    /**
+     * Whether an earlier restore already wrote an entry's object back.
+     *
+     * @param array<string, mixed> $item
+     */
+    private static function isWrittenBack(array $item): bool
+    {
+        return !empty($item['written_back']['object']);
+    }
+
+    /**
+     * Write one entry back as a new object with its old key, then its media. An entry an earlier restore wrote back
+     * whose object is still there only gets the part that is missing.
      *
      * @param array<string, mixed> $entry
+     * @return string|null Why the media could not be copied back, or null when everything is back.
+     * @throws Throwable When the object can't be saved.
      */
-    private function writeBack(FlexDirectory $directory, array $entry): void
+    private function writeBack(FlexDirectory $directory, array $entry): ?string
     {
-        $object = $this->objectOf($directory, $entry);
-        $object->save();
+        $written = self::isWrittenBack($entry) && $this->isLive($directory, $entry);
+        if ($written) {
+            $object = $directory->getObject((string)$entry['key']) ?? $this->objectOf($directory, $entry);
+            if (!empty($entry['written_back']['media'])) {
+                return null;
+            }
+        } else {
+            $object = $this->objectOf($directory, $entry);
+            $object->save();
+        }
 
-        // The object is back: from here on nothing may throw, or its entry would stay in the trash next to it.
         $media = $this->store->mediaPath((string)$entry['type'], (string)$entry['id']);
         if ($media === null) {
-            return;
+            return null;
         }
         try {
             $storage = $directory->getStorage();
@@ -599,9 +736,13 @@ final class TrashManager
         } catch (Throwable $e) {
             $grav = Grav::instance();
             if (isset($grav['log'])) {
-                $grav['log']->error(sprintf('Flex trash: %s/%s was restored without its media: %s', $entry['type'], $entry['key'], $e->getMessage()));
+                $grav['log']->error(sprintf('Flex trash: %s/%s was restored without its media, which stays in the trash: %s', $entry['type'], $entry['key'], $e->getMessage()));
             }
+
+            return 'its media could not be copied back (' . $e->getMessage() . '); the copy stays in the trash, and restoring again tries once more';
         }
+
+        return null;
     }
 
     /**
@@ -610,8 +751,8 @@ final class TrashManager
      *
      * @param array<string, mixed> $item
      * @param array<string, array<string, true>> $back
-     * @param Closure(string, string): bool $may
-     * @return array{relinked: bool, skipped: ?string, open: list<string>}|null
+     * @param Closure(string, string, ?string=): bool $may
+     * @return array{relinked: bool, skipped: ?string, open: list<string>, message?: string}|null
      */
     private function relink(array $item, array $back, Closure $may): ?array
     {
@@ -629,7 +770,7 @@ final class TrashManager
         if ($keys === []) {
             return $open === [] ? ['relinked' => false, 'skipped' => null, 'open' => []] : null;
         }
-        if (!$may('update', (string)$item['type'])) {
+        if (!$may('update', (string)$item['type'], $relation->field)) {
             return ['relinked' => false, 'skipped' => 'forbidden', 'open' => $open];
         }
         $object = $directory->getObject((string)$item['key']);
@@ -655,8 +796,11 @@ final class TrashManager
 
         try {
             $object->save();
-        } catch (Throwable) {
-            return ['relinked' => false, 'skipped' => 'failed', 'open' => $open];
+        } catch (Throwable $e) {
+            // The object may be the directory's cached one: leave it as stored, not as the failed save had it.
+            $object->setNestedProperty($relation->field, $stored);
+
+            return ['relinked' => false, 'skipped' => 'failed', 'open' => $open, 'message' => $e->getMessage()];
         }
 
         return ['relinked' => true, 'skipped' => null, 'open' => $open];
@@ -734,8 +878,10 @@ final class TrashManager
         foreach ($entries as $entry) {
             $byBatch[(string)$entry['batch']][$entry['id']] = true;
         }
+        // Every batch read once, before anything is removed: removing clears the store's cache.
+        $batches = $this->batchesOf(array_keys($byBatch));
         foreach ($byBatch as $batch => $ids) {
-            $all = $this->batchEntries((string)$batch);
+            $all = $batches[(string)$batch] ?? [];
             $nullified = [];
             $lost = [];
             foreach ($all as $e) {
@@ -785,12 +931,12 @@ final class TrashManager
         }
 
         $purged = 0;
-        $batches = [];
+        $ids = [];
         foreach ($this->store->entries($type) as $entry) {
-            $batches[(string)$entry['batch']] = true;
+            $ids[(string)$entry['batch']] = true;
         }
-        foreach (array_keys($batches) as $batch) {
-            $all = $this->batchEntries((string)$batch);
+        $batches = $this->batchesOf(array_keys($ids));
+        foreach ($batches as $all) {
             if ($all === [] || array_filter($all, fn (array $e): bool => !$this->isExpired($e, $now)) !== []) {
                 continue;
             }
@@ -917,7 +1063,7 @@ final class TrashManager
             }
         }
 
-        return str_starts_with($path, '/') ? $path : GRAV_ROOT . '/' . ltrim($path, '/');
+        return str_starts_with($path, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $path) ? $path : GRAV_ROOT . '/' . ltrim($path, '/');
     }
 
     private static function objectId(string $type, string $key): string
