@@ -243,8 +243,8 @@ All routes are under `/api/v1` and follow the directory's permissions.
 
 | Route | Purpose |
 |---|---|
-| `GET /flex-objects` | Directories the caller can list, with object count, last update, permissions (`can`) and export formats. `meta.features` lists what the server supports: `relations`, `trash`, `builder` (for callers who may use it) and `database`. |
-| `GET /flex-objects/{type}/metadata` | List columns, field types and filter types, search fields, permissions and export settings. |
+| `GET /flex-objects` | Directories the caller can list, with object count, last update, `storage` (`files` or `database`), permissions (`can`) and export formats. `meta.features` lists what the server supports: `relations`, `trash`, `builder` (for callers who may use it) and `database`. |
+| `GET /flex-objects/{type}/metadata` | List columns, field types and filter types, search fields, permissions and export settings, `trash`, and `storage: { type, engine }` (`engine`, `sqlite`, `mysql` or `pgsql`, for super admins only). |
 | `GET /flex-objects/{type}` | Objects, with `page`, `per_page`, `search`, `sort`, `order`, `filters`, `keys` and `include`. |
 | `GET /flex-objects/{type}/{key}` | One object. Add `include=author,genres` to get the related objects along. |
 | `GET /flex-objects/{type}/{key}/related/{name}` | The objects a relation leads to, as the related directory's list: a relation field (`books/hobbit/related/genres`) or a reverse name (`authors/tolkien/related/books`). |

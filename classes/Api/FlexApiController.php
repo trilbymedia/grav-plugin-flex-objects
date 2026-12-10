@@ -226,6 +226,7 @@ class FlexApiController extends AbstractApiController
 
             $item = $this->serializeDirectoryMetadata($directory, $user, $request);
             $item += $this->directoryOverview($directory);
+            $item['storage'] = $this->storageKind($directory);
             $item['enabled'] = true;
             $item['blueprint'] = $directory->getBlueprintFile();
             $item['can'] = $this->directoryCapabilities($directory, $user, $request);
@@ -344,6 +345,33 @@ class FlexApiController extends AbstractApiController
      *
      * @return list<array{level: string, message: string, hint: string}>
      */
+    /**
+     * `database` when the directory keeps its objects in the flex-objects database, else `files`. Read from the
+     * config, so no storage is opened.
+     */
+    private function storageKind(FlexDirectory $directory): string
+    {
+        try {
+            return \Grav\Plugin\FlexObjects\Migration\MigrationTargets::isDatabase($directory->getConfig('data.storage')) ? 'database' : 'files';
+        } catch (\Throwable $e) {
+            return 'files';
+        }
+    }
+
+    /**
+     * The engine of the flex-objects database (`sqlite`, `mysql`, `pgsql`), or null when the service is missing.
+     */
+    private function databaseEngine(): ?string
+    {
+        try {
+            $db = $this->grav['flex_db'] ?? null;
+
+            return $db instanceof \Grav\Plugin\FlexObjects\Database\FlexDb ? $db->engine() : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
     private function doctorItems(FlexDirectory $directory): array
     {
         try {
@@ -467,6 +495,13 @@ class FlexApiController extends AbstractApiController
         $data['media'] = ['per_object' => $this->supportsObjectMedia($directory)];
         $data['relations'] = $this->relationsMetadata($directory, $request);
         $data['trash'] = $this->trashMetadata($directory, $request);
+        $data['storage'] = ['type' => $this->storageKind($directory)];
+        if ($data['storage']['type'] === 'database' && $this->isSuperWithinScope($request)) {
+            $engine = $this->databaseEngine();
+            if ($engine !== null) {
+                $data['storage']['engine'] = $engine;
+            }
+        }
         $data['doctor'] = $this->isSuperWithinScope($request) ? $this->doctorItems($directory) : [];
 
         return ApiResponse::create($data);

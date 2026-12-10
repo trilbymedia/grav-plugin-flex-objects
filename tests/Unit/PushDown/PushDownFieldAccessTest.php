@@ -72,6 +72,24 @@ YAML;
         self::shutdownSite();
     }
 
+    #[Test]
+    public function the_overview_and_the_metadata_say_where_a_directory_keeps_its_objects(): void
+    {
+        $items = json_decode((string)$this->controller()->directories($this->request())->getBody(), true)['data'];
+        $storage = array_column($items, 'storage', 'type');
+        self::assertSame('files', $storage['books_f']);
+        self::assertSame('database', $storage['books_d']);
+
+        $metadata = fn (string $type): array => json_decode((string)$this->controller()->metadata($this->request([], ['type' => $type]))->getBody(), true)['data']['storage'];
+        self::assertSame(['type' => 'files'], $metadata('books_f'));
+        // The engine is for super admins only.
+        self::assertSame(['type' => 'database', 'engine' => self::$engines->engine()], $metadata('books_d'));
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read'];
+        $this->controller = null;
+        self::assertSame(['type' => 'database'], $metadata('books_d'));
+    }
+
     /**
      * @return iterable<string, array{string, array<string, mixed>}>
      */

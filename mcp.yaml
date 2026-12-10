@@ -21,7 +21,8 @@ tools:
     title: List Flex directories
     description: >
       List the enabled Flex Objects directories the caller may list, with each
-      directory's title, list columns, field types and searchable fields. Start
+      directory's title, list columns, field types, searchable fields and
+      `storage` (`files` or `database`). Start
       here to learn the `type` values every other flex tool takes. The built-in
       pages, user-accounts and user-groups directories are not included; they
       have dedicated tools.
@@ -39,7 +40,8 @@ tools:
       directories pointing at it, whose names list_related takes, and `trash`:
       whether deleted objects go to a trash (`enabled`), for how many days
       (`days`) and, for callers who may delete, how many entries it holds
-      (`count`). Use get_blueprint for the full field definitions.
+      (`count`), and `storage`: where its objects are kept (`type`: `files` or
+      `database`). Use get_blueprint for the full field definitions.
     method: GET
     path: /flex-objects/{type}/metadata
     permission: api.access

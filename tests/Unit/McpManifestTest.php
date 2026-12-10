@@ -116,6 +116,9 @@ class McpManifestTest extends TestCase
         }
         self::assertStringContainsString('restore_trash', $tools['flex_delete_object']['description']);
         self::assertStringContainsString('trash', $tools['flex_get_directory']['description']);
+        foreach (['flex_list_directories', 'flex_get_directory'] as $name) {
+            self::assertStringContainsString('`storage`', $tools[$name]['description'], $name);
+        }
     }
 
     #[Test]
