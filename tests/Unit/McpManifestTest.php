@@ -64,6 +64,7 @@ class McpManifestTest extends TestCase
             'flex_create_object',
             'flex_update_object',
             'flex_delete_object',
+            'flex_batch_objects',
             'flex_list_media',
             'flex_delete_media',
         ], array_column($this->collector->tools(), 'name'));

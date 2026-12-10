@@ -2,41 +2,157 @@
 
 ## About
 
-The **Flex Objects** Plugin is for [Grav CMS](https://github.com/getgrav/grav).  Flex objects is a powerful new plugin that allows you to build custom collections of objects, which can modified by CRUD operations via the admin plugin to easily manage large sets of data that don't make sense as simple YAML configuration files, or Grav pages. These objects are defined by blueprints written in YAML and they are rendered by a set of twig files. Additionally both objects and collections can be customized by PHP classes, which allows you to define complex behaviors and relationships between the objects.
+The **Flex Objects** plugin for [Grav CMS](https://github.com/getgrav/grav) lets you build custom directories of objects, such as contacts, books, products or events, and manage them in Admin2. Each directory is defined by one blueprint file: list the fields, add a few hints, and you get a searchable, filterable list, an edit form, permissions, CSV/JSON/YAML export and a REST API without writing any PHP. Objects and collections render themselves on the site through Twig, and both can be extended with PHP classes when you need custom behavior or relations between objects.
 
 ![](assets/flex-objects-list.png)
 
 ![](assets/flex-objects-edit.png)
 
-![](assets/flex-objects-options.png)
-
-
 ## System Requirements
 
-Plugin requires **Grav** v1.7.25 or later version in order to run. Additionally you need **Form Plugin** v5.1.0 and optionally **Admin Plugin** v1.10.25 or later version.
+Flex Objects 2.x needs **Grav 2.2.43** or later, the **API** plugin and the **Form** plugin. Directories are managed in **Admin2**. The classic admin plugin is not supported.
+
+For Grav 1.7 and the classic admin, use the **1.4.x** line of this plugin.
 
 ## Installation
 
-Typically a plugin should be installed via [GPM](http://learn.getgrav.org/advanced/grav-gpm) (Grav Package Manager):
+Install with [GPM](https://learn.getgrav.org/advanced/grav-gpm):
 
-```
+```shell
 $ bin/gpm install flex-objects
 ```
 
-Alternatively it can be installed via the [Admin Plugin](http://learn.getgrav.org/admin-panel/plugins)
+or from **Plugins** in Admin2.
 
 ## Sample Data
 
-Once installed you can either create entries manually, or you can copy the sample data set:
+The plugin ships a `contacts` directory as an example. To fill it with sample data, copy the data file:
 
 ```shell
 $ mkdir -p user/data/flex-objects
 $ cp user/plugins/flex-objects/data/flex-objects/contacts.json user/data/flex-objects/contacts.json
 ```
 
+## Your First Directory
+
+A directory is a blueprint file in `user/blueprints/flex-objects/`. The quickest way to start one is the `new` command:
+
+```shell
+$ bin/plugin flex-objects new books --title=Books --enable
+```
+
+It writes `user/blueprints/flex-objects/books.yaml` with a few starter fields and, with `--enable`, adds it to the plugin's `directories` list. Use `--storage=folder` to keep each object in its own folder (needed for images and other per-object media) or `--storage=yaml` for a single YAML file. The command never overwrites an existing blueprint.
+
+A complete blueprint can be this short:
+
+```yaml
+title: Books
+description: My reading list.
+type: flex-objects
+
+icon: book
+export: true
+
+form:
+  validation: loose
+  fields:
+    published:
+      type: toggle
+      label: Published
+      default: 1
+      options:
+        1: PLUGIN_ADMIN.YES
+        0: PLUGIN_ADMIN.NO
+      list: { width: 8 }
+    title:
+      type: text
+      label: Title
+      validate:
+        required: true
+      list: link
+      search: true
+    author:
+      type: text
+      label: Author
+      list: true
+      search: true
+    genre:
+      type: select
+      label: Genre
+      options:
+        fiction: Fiction
+        history: History
+        science: Science
+      list: true
+    year:
+      type: number
+      label: Year
+    notes:
+      type: textarea
+      label: Notes
+      filter: false
+```
+
+Everything else is filled in by Grav when the blueprint is loaded:
+
+- **Storage**: one JSON file at `user/data/flex-objects/<type>.json`.
+- **List columns**: the fields marked with `list`. Without any `list` hint, the first four fields that make sense as columns. The first text column links to the edit screen when nothing else does.
+- **Search**: the fields marked with `search: true`, otherwise the linked list columns, otherwise the text list columns.
+- **Edit screen heading**: `label` when set (a Twig template such as `"{{ object.title }}"`), otherwise the first text field.
+- **Menu and route**: an Admin2 sidebar entry at `/<type>` with the blueprint `title` and `icon`.
+- **Permissions**: a `flex.<type>` group with list, read, create, update, delete and publish actions, listed under **Flex Directories** in the permissions editor.
+- **Export**: only when `export: true` is set.
+
+Anything you write yourself is kept. A blueprint can mix both styles: spell out the parts you care about under `config:` and let Grav derive the rest. Existing full blueprints keep working exactly as before.
+
+### Top-level keys
+
+| Key | Meaning |
+|---|---|
+| `icon` | Font Awesome icon for the sidebar and directory list, with or without the `fa-` prefix. |
+| `label` | Twig template for the edit screen heading. |
+| `export` | `true` turns on CSV, JSON and YAML export. |
+
+### Field hints
+
+| Hint | Values | Meaning |
+|---|---|---|
+| `list` | `true`, `link` or `{ width, link, label }` | Show the field as a list column. `link` makes the column open the edit screen; `width` is a percentage; `label` replaces the column heading. |
+| `search` | `true` | Include the field in the list search. |
+| `filter` | `false` | Leave the field out of the list filters. Filters are offered for every other field that can be filtered: toggles as yes/no, selects as a choice of options, dates and numbers as ranges, and text as a "contains" match. |
+
+### Permissions
+
+A blueprint without `config.admin` gets a `flex.<type>` permission group, for example `flex.books.list` and `flex.books.update`. Grant these to a group in Admin2 under **Accounts > Groups**. The generic `admin.flex-object.<action>` grant these directories needed before 2.0 still works.
+
+A blueprint that declares its own permissions keeps them. The contacts sample does this, so `admin.contacts.*` and `api.contacts.*` grants keep working:
+
+```yaml
+config:
+  admin:
+    permissions:
+      admin.contacts:
+        type: crudpl
+        label: Contacts
+      api.contacts:
+        type: crudpl
+        label: Contacts API
+```
+
+Super admins can do everything, and every API caller also needs `api.access`.
+
+### Checking a blueprint
+
+```shell
+$ bin/plugin flex-objects doctor
+$ bin/plugin flex-objects doctor books
+```
+
+The doctor loads each configured directory and reports YAML errors, missing blueprint files, storage classes that don't exist, storage folders that aren't writable, list and search fields that aren't in the form, and directories no group has been given access to. It exits with status 1 when it finds an error. Super admins see the same findings in Admin2.
+
 ## Configuration
 
-This plugin works out of the box, but provides several fields that make modifying and extending this plugin easier:
+Settings live in `user/config/plugins/flex-objects.yaml`, or under **Plugins > Flex Objects** in Admin2:
 
 ```yaml
 enabled: true
@@ -56,13 +172,30 @@ directories:
   - 'blueprints://flex-objects/user-groups.yaml'
 ```
 
-Simply edit the **Flex Objects** plugin options in the Admin plugin, or copy the `flex-objects.yaml` default file to your `user/config/plugins/` folder and edit the values there.   Read below for more help on what these fields do and how they can help you modify the plugin.
+`directories` lists the blueprint files of the enabled directories. Admin2 also offers the blueprints found in `user/blueprints/flex-objects/` that aren't enabled yet.
 
-Most interesting configuration option is `directories`, which contains list or blueprint files which will define the flex types.
+## Working in Admin2
 
-## Admin Next Nested Detail Rows
+Each directory gets a list with search, sorting, filters on its fields, bulk update and delete of selected rows, and export of the current view (filters, search and sort applied) as CSV, JSON or YAML when the blueprint has `export: true`. Images and files added while creating a new object are held in a private draft area until the object is saved, then moved into the object's folder. This needs folder storage.
 
-Admin Next can render an expandable child Flex table for a parent list row when the parent type exposes `config.admin.list.detail` metadata. This is useful for Flex-to-Flex relations such as users to payments.
+## REST API
+
+All routes are under `/api/v1` and follow the directory's permissions.
+
+| Route | Purpose |
+|---|---|
+| `GET /flex-objects` | Directories the caller can list, with object count, last update, permissions (`can`) and export formats. |
+| `GET /flex-objects/{type}/metadata` | List columns, field types and filter types, search fields, permissions and export settings. |
+| `GET /flex-objects/{type}` | Objects, with `page`, `per_page`, `search`, `sort`, `order` and `filters`. |
+| `POST /flex-objects/{type}/batch` | `{"action": "update" or "delete", "keys": [...], "data": {...}}` for up to 500 objects. Every key is reported on its own. |
+| `GET /flex-objects/{type}/export` | The current view as `format=csv`, `json` or `yaml`, with the same `search`, `sort`, `filters` and optional `keys` as the list. |
+| `GET/POST /flex-objects/{type}/drafts/{draft}/media` | Media for an object that is still being created. Send the draft id as `_draft` when creating the object. |
+
+Filters are sent as `filters[field]=value` for an exact match, `filters[field][]=a&filters[field][]=b` for any of several values, and `filters[field][from]`, `filters[field][to]` or `filters[field][contains]` for ranges and text matches. Dates in `from` and `to` take any date format PHP understands, and a date-only `to` includes the whole day. Fields that aren't in the blueprint are ignored.
+
+## Admin2 Nested Detail Rows
+
+Admin2 can render an expandable child Flex table for a parent list row when the parent type exposes `config.admin.list.detail` metadata. This is useful for Flex-to-Flex relations such as users to payments.
 
 Add `config.admin.list.detail` to the parent type blueprint:
 
@@ -124,7 +257,7 @@ The metadata is available through `GET /api/v1/flex-objects/{type}/metadata`, an
 
 Action buttons are permission-aware. When `actions: true`, the API exposes only the actions the current user can perform on the child type (`can_edit`, `can_delete`). Edit also requires the child type to have a generic Admin Next Flex edit route; built-in types with dedicated Admin Next pages do not expose that action through nested detail rows. Exact child filters currently scan the materialized Flex collection in PHP, matching the existing list/search/sort path; very large child directories may eventually need an indexed lookup.
 
-## Admin Next Image Columns
+## Admin2 Image Columns
 
 A list column that points at a media field (`file`, `avatar`, `pagemedia`, `filepicker` or `pagemediaselect`) shows a thumbnail of the field's first image in Admin2. When the field holds more than one file, a `+N` count follows the thumbnail, and a field with no images shows the name of its first file instead. No extra setting is needed; add the field to `list.fields` like any other column:
 
@@ -143,218 +276,109 @@ The list API returns these previews under the reserved `__media` key of each row
 
 ## MCP Tools
 
-The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into ten `flex_*` tools: list directories, read a directory's metadata and blueprint, and list, read, create, update and delete objects and their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
+The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into eleven `flex_*` tools: list directories, read a directory's metadata and blueprint, list, read, create, update and delete objects, update or delete several objects at once, and list and delete their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
 
 Because an object's fields come from the directory blueprint, `flex_create_object` and `flex_update_object` take them as a single `object` argument that is sent as the request body. A model should call `flex_get_blueprint` first to learn the field names. This needs API plugin 1.0.28 or later; an older API plugin skips the manifest with a warning in the `GET /api/v1/mcp/tools` response.
 
 An API key restricted with a `scopes` list needs `api.access` among its scopes to reach the three catalog tools. A key scoped to `api.contacts` alone can read and write contacts, but `flex_get_blueprint` refuses it, so scope such a key as `[api.access, api.contacts]`. There is no media upload tool, because that route takes a multipart form rather than JSON, so a file removed with `flex_delete_media` cannot be put back through MCP.
 
-## Displaying
+## Displaying on the Site
 
 ![](assets/flex-objects-site.png)
 
-just create a page called `flex-objects.md` or set the template of your existing page to `template: flex-objects`.  This will use the `flex-objects.html.twig` file provided by the plugin.
+Create a page called `flex-objects.md`, or set the template of an existing page to `flex-objects`. It uses the `flex-objects.html.twig` template that ships with the plugin.
 
-
-```twig
+```yaml
 ---
 title: Directory
 flex:
   directory: contacts
 ---
-
-# Directory Example
 ```
 
-If you do not specify `flex.directory` name in the page header, the page will list all directories instead of displaying entries from a single directory.
+Without `flex.directory` in the page header, the page lists all directories instead of the entries of one.
 
 ![](assets/flex-objects-directory.png)
 
-# Modifications
+The `[flex-objects]` shortcode renders a directory inside page content. An ordinary directory may be rendered this way by default; set `config.site.shortcode: false` in its blueprint to show it only to visitors who may list it.
 
-This plugin is configured with a sample contacts directory with a few sample fields:
-
-* published
-* first_name
-* last_name
-* email
-* website
-* tags
-
-These are probably not the exact fields you might want, so you will probably want to change them. This is pretty simple to do with Flex Objects, you just need to change the **Blueprints** and the **Twig Templates**.  This can be achieved simply enough by copying some current files and modifying them.
-
-Let's assume you simply want to add a new "Phone Number" field to the existing Data and remove the "Tags".  These are the steps you would need to perform:
-
-1. Copy the `blueprints/flex-objects/contacts.yaml` Blueprint file to another location, let's say `user/blueprints/flex-objects/`. The file can really be stored anywhere, but if you are using admin, it is best to keep the blueprint file where admin can automatically find it.
-
-!!! **NOTE:** If you want to put the blueprints to `user/themes/yourtheme/blueprints`, you need to use the new blueprint folder structure from Grav 1.7. See [Plugin/Theme Blueprints](https://learn.getgrav.org/17/advanced/grav-development/grav-17-upgrade-guide#plugin-theme-blueprints-blueprints-yaml).
-
-2. Edit the `user/blueprints/flex-objects/contacts.yaml` like so:
-
-    ```yaml
-    title: Contacts
-    description: Simple contact directory with tags.
-    type: flex-objects
-    
-    config:
-      admin:
-        list:
-          title: name
-          fields:
-            published:
-              field:
-                type: toggle
-                label: Publ
-              width: 8
-            last_name:
-              link: edit
-            first_name:
-              link: edit
-            email:
-            phone:
-      data:
-        storage:
-            class: 'Grav\Framework\Flex\Storage\SimpleStorage'
-            options:
-              formatter:
-                class: 'Grav\Framework\File\Formatter\JsonFormatter'
-              folder: user-data://flex-objects/contacts.json
-    
-    form:
-      validation: loose
-    
-      fields:
-        published:
-          type: toggle
-          label: Published
-          highlight: 1
-          default: 1
-          options:
-            1: PLUGIN_ADMIN.YES
-            0: PLUGIN_ADMIN.NO
-          validate:
-            type: bool
-            required: true
-    
-        last_name:
-          type: text
-          label: Last Name
-          validate:
-            required: true
-    
-        first_name:
-          type: text
-          label: First Name
-    
-        email:
-          type: email
-          label: Email Address
-          validate:
-            required: true
-    
-        website:
-          type: url
-          label: Website URL
-          
-        phone:
-          type: text
-          label: Phone Number  
-    ```
-
-   See how we replaced `tags:` with `phone:` in the `config.admin.list.fields` section at the top.  Also, notice how we removed the `tags:` Blueprint field definition, and added a simple text field for `phone:`.  If you have questions about available form fields, [check out the extensive documentation](https://learn.getgrav.org/forms/blueprints/fields-available) on the subject. 
-
-3. We need to copy the frontend Twig file and modify it to add the new "Phone" field.  By default your theme already has its `templates`, so we can take advantage of it <sup>2</sup>. We'll simply copy the `user/plugins/flex-objects/templates/flex/contacts/object/default.html.twig` file to `user/themes/quark/templates/flex/contacts/object/default.html.twig`. Notice, there is no reference to `admin/` here, this is site template, not an admin one. We are also assuming you are using `Quark` theme, so you may have to change this to reference the theme you are using.
-
-4. Edit the `default.html.twig` file you just copied so it has these modifications:
-
-    ```twig
-    <div class="entry-details">
-        {% if object.website %}
-            <a href="{{ object.website }}"><span class="name">{{ object.last_name }}, {{ object.first_name }}</span></a>
-        {% else %}
-            <span class="name">{{ object.last_name }}, {{ object.first_name }}</span>
-        {% endif %}
-        {% if object.email %}
-            <p><a href="mailto:{{ object.email }}" class="email">{{ object.email }}</a></p>
-        {% endif %}
-        {% if object.phone %}
-            <p class="phone">{{ object.phone }}</p>
-        {% endif %}
-    </div>
-    ```
-    
-    Notice, we removed the `entry-extra` DIV, and added a new `if` block with the Twig code to display the phone number if set.
-    
-5. We also need to tweak the JavaScript initialization which provides which hooks up certain classes to the search.  To do this we need to copy the `user/plugins/flex-objects/templates/flex/contacts/collection/default.html.twig` file to `user/themes/quark/templates/flex/contacts/collection/default.html.twig`. Notice this is the `collection` template this time, not the `object` template as we copied before.
-
-    Edit this file and replace the `<script></script>` tag at the bottom with this code:
-    
-    ```html
-    <script>
-        var options = {
-            valueNames: [ 'name', 'email', 'website', 'phone' ]
-        };    
-        var userList = new List('flex-objects', options);
-    </script>
-    ```
-
-# File Upload
-
-To upload files you can use the `file` form field.  [The standard features apply](https://learn.getgrav.org/forms/blueprints/how-to-add-file-upload), and you can simply edit your custom blueprint with a field definition similar to:
+### Page parameters
 
 ```
+---
+title: 'Flex Directories'
+flex:
+    directories:
+        layout: default
+        list:
+            - accounts
+            - contacts
+---
+```
+
+- `directories.layout`: uses the template `templates/flex-objects/directories/[LAYOUT].html.twig`
+- `directories.list`: the directories shown on the page
+
+## Changing the Contacts Sample
+
+The contacts directory has the fields `published`, `last_name`, `first_name`, `email`, `website` and `tags`. To add a phone number and drop the tags:
+
+1. Copy `user/plugins/flex-objects/blueprints/flex-objects/contacts.yaml` to `user/blueprints/flex-objects/contacts.yaml`. The `blueprints://` stream looks in `user/blueprints/` first, so the copy replaces the plugin's version without any setting change. Never edit files inside the plugin folder; an update replaces it.
+
+2. In the copy, remove the `tags` field and add a phone field. The `list: true` hint adds it as a list column:
+
+    ```yaml
+        phone:
+          type: text
+          label: Phone Number
+          list: true
+          search: true
+    ```
+
+3. Copy `templates/flex/contacts/object/default.html.twig` from the plugin to `user/themes/YOUR_THEME/templates/flex/contacts/object/default.html.twig` and show the new field:
+
+    ```twig
+    {% if object.phone %}
+        <p class="phone">{{ object.phone }}</p>
+    {% endif %}
+    ```
+
+4. Copy `templates/flex/contacts/collection/default.html.twig` the same way and add `'phone'` to the `valueNames` list in its script, so the site search includes it.
+
+Run `bin/plugin flex-objects doctor contacts` to check the result.
+
+## Media and File Uploads
+
+Use the `file` form field for uploads. [The standard features apply](https://learn.getgrav.org/forms/blueprints/how-to-add-file-upload):
+
+```yaml
     item_image:
       type: file
       label: Item Image
       random_name: true
-      destination: 'user/data/flex-objects/files'
       multiple: true
+      accept:
+        - image/*
 ```
 
-> In order to fully take advantage of image uploads, you should always be using `FolderStorage`, meaning that the objects get saved to individual folders together with the images. Other storage layers may or may not support media.
+Per-object media needs folder storage, so each object and its files live in their own folder. Start the directory with `bin/plugin flex-objects new <type> --storage=folder`, or set it in the blueprint:
 
-# Advanced
+```yaml
+config:
+  data:
+    storage:
+      class: 'Grav\Framework\Flex\Storage\FolderStorage'
+      options:
+        folder: user-data://flex-objects/<type>
+```
 
-You can radically alter the structure of the `contacts.json` data file by making major edits to the `contacts.yaml` blueprint file.  However, it's best to start with an empty `contacts.json` if you are making wholesale changes or you will have data conflicts.  Best to create your blueprint first.  Reloading a **New Entry** until the form looks correct, then try saving, and check to make sure the stored `user/data/flex-objects/contacts.json` file looks correct.
+## Where to Keep Your Templates
 
-Then you will need to make more widespread changes to the site Twig templates.  You might need to adjust the number of columns and the field names.  You will also need to pay attention to the JavaScript initialization in each template.
-
-# Features
-
-Here are the main benefits of using Flex objects:
-
-* CRUD is automatically handled for you by Flex Objects plugin
-* Objects can be stored using many different strategies, including single file, file per object or folder per object; using yaml, json etc.
-* Flex types can be easily extended by custom PHP collection and object classes
-* Both Flex objects and collections know how to render themselves: `echo $object->render($layout, $context)` or `{% render object layout: layout with context %}`
-* You can easily create custom layouts for your objects and collections to be used in different pages
-* Both Flex objects and collections support serialization and `json_encode()`
-* Flex objects support Grav `Medium` objects with few lines of code
-* Flex objects can have relations to other Flex objects with few lines of code defining the relation
-* Flex directories support indexes which allow searching objects without loading all of them
-* Efficient caching for indexes, searches, objects and rendered output
-
-# Limitations and future improvements
-
-Right now there are a few limitations:
-
-* Frontend only has a basic routing for the individual pages (you need to do the advanced routing manually by yourself)
-* Administration needs more features like filtering, bulk updates etc
-* It would be nice to have an easy way to display Flex admin in other admin plugins (it is already possible, but not easy)
-* Optional database storage layer would be nice to have
-* We need general collection functions to do simple filtering, like: "display all published items" without custom PHP code
-
-### Notes:
-
-1. You can use any path for frontend Twig templates, if you don't want to put them in your theme. Set the **Extra Site Twig Path** (`extra_site_twig_path`) option in `user/config/plugins/flex-objects.yaml` and point it at another location. See [Where to keep your templates](#where-to-keep-your-templates) below.
-
-# Where to keep your templates
-
-**Never keep your own files inside `user/plugins/flex-objects/`.** Updating a plugin deletes the plugin directory and replaces it with the new release, so anything you copied in there — templates, blueprints, notes — is gone after the next update. That applies to every Grav plugin, not just this one.
+**Never keep your own files inside `user/plugins/flex-objects/`.** Updating a plugin deletes the plugin directory and replaces it with the new release, so anything you copied in there (templates, blueprints, notes) is gone after the next update. That applies to every Grav plugin, not just this one.
 
 There are two update-safe places for Flex site templates.
 
-### 1. Your theme (no configuration needed)
+#### 1. Your theme (no configuration needed)
 
 Mirror the plugin's structure under your theme's `templates/` folder:
 
@@ -365,7 +389,7 @@ user/themes/YOUR_THEME/templates/flex/YOUR_TYPE/object/default.html.twig
 
 Grav puts the theme's templates ahead of every plugin's, so these win automatically. Use this only in a theme you control (a custom theme, or an inherited one); a stock theme has the same update problem the plugin does.
 
-### 2. `user/templates/` (via `extra_site_twig_path`)
+#### 2. `user/templates/` (via `extra_site_twig_path`)
 
 If you would rather not tie the templates to a theme, create the folder `user/templates` and use the same structure:
 
@@ -398,7 +422,7 @@ extra_site_twig_path:
 
 The lookup order for a Flex site template is: your theme (and any theme it inherits from), then each `extra_site_twig_path` root, then this plugin's own `templates/` folder, then Grav's core templates.
 
-### `config.site.templates.*.paths` is not a folder setting
+#### `config.site.templates.*.paths` is not a folder setting
 
 A common mistake is to try to relocate templates by putting a stream URI in the blueprint:
 
@@ -429,34 +453,20 @@ config:
         layout: default
 ```
 
-`{TYPE}`, `{LAYOUT}` and `{EXT}` are placeholders Flex Objects fills in while rendering — write them exactly as shown.
+`{TYPE}`, `{LAYOUT}` and `{EXT}` are placeholders Flex Objects fills in while rendering, so write them exactly as shown.
 
 Blueprints themselves are already safe: `user/blueprints/flex-objects/YOUR_TYPE.yaml` is outside the plugin and survives updates.
 
-# Tricks and tips
+## Features
 
-* You can enable and disable directories from **Plugins** > **Flex Objects**
-  * New Flex Directories can be registered by simply creating a new blueprint file in `user/blueprints/flex-objects` folder
-  * You can also add types from your plugins by hooking into `onFlexInit` event (see `AccountsServiceProvider` in Grav)
-* To properly create your own custom types, you need at least the object blueprint and the template files for collections and objects
-* Use `flex-objects.md` page to create entry point for your own directory
-  * In page header you can use nested `flex.directory` variable to define the directory (or do it in admin) 
-  * In Admin you can just select the directory under the page title
+- Directories, list columns, search, filters, permissions and export from one short blueprint
+- Bulk update and delete, and export of the current list view
+- Objects stored as a single file, a file per object or a folder per object, in JSON, YAML or Markdown
+- Custom PHP object and collection classes for your own behavior
+- Objects and collections render themselves: `{% render object layout: 'default' %}`
+- Media support, relations between directories, indexes and caching
 
+## Tricks and Tips
 
-# Parameters supported by Flex page type:
-
-```
----
-title: 'Flex Directories'
-flex:
-    directories:
-        layout: default
-        list:
-            - accounts
-            - contacts        
----
-```
-
-`directories.layout`: uses template file `templates/flex-objects/directories/[LAYOUT].html.twig`
-`directories.list`: list of flex directories displayed in this page
+- New directories can also be added from a plugin through the `onFlexInit` event (see `AccountsServiceProvider` in Grav).
+- A custom directory needs at least its blueprint plus the collection and object templates if it is shown on the site.
