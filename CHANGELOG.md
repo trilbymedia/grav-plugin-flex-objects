@@ -67,6 +67,7 @@
     * Object counts of database storage directories (overview, sidebar badge, `/count`) come from one query instead of the directory index
     * A directory's default list order on a data field sorts by value (empty values first, then numbers, then text in natural order, ties by key), like `sort=` on that field
 3. [](#bugfix)
+    * `migrate-storage` applies the `auto_migrate` policy before it starts, so a move to a fresh SQLite database sets the schema up instead of asking for `db migrate`
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
     * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
     * Exports, and lists of a directory without `admin.list.fields`, leave out password and 2FA fields, account credentials and fields `security@` hides

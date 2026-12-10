@@ -146,6 +146,8 @@ HELP);
         if ($error !== null) {
             throw new MigrationRefused([$error]);
         }
+        // Apply the auto_migrate policy first, as a web request would: SQLite sets itself up under the default policy.
+        $db->ensureSchema();
         $status = $db->status();
         if (array_sum(array_map('count', $status['pending'])) > 0) {
             throw new MigrationRefused(['The database has pending schema steps. Run bin/plugin flex-objects db migrate first.']);
