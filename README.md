@@ -10,7 +10,7 @@ The **Flex Objects** plugin for [Grav CMS](https://github.com/getgrav/grav) lets
 
 ## System Requirements
 
-Flex Objects 2.x needs **Grav 2.2.43** or later, the **API** plugin and the **Form** plugin. Directories are managed in **Admin2**. The classic admin plugin is not supported.
+Flex Objects 2.x needs **Grav 2.2.43** or later, **API** 1.1.37, **Admin2** 2.2.32 and the **Form** plugin. Collections are managed in Admin2. The classic admin plugin is not supported.
 
 For Grav 1.7 and the classic admin, use the **1.4.x** line of this plugin.
 

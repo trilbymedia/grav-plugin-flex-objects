@@ -2,102 +2,36 @@
 ## 12/10/2026
 
 1. [](#new)
-    * Short-form blueprints: a title, `form.fields` and a few field hints (`list`, `search`, `filter`) give a full directory, with storage, list columns, search, menu, route and permissions filled in by Grav 2.2.43
-    * Short-form blueprints (no `config.admin` and no `config.data.storage`) get a `flex.<type>` permission group, listed under Flex Directories; the generic `admin.flex-object.*` grants keep working for them. A full blueprint without `config.admin` keeps the generic grants it used with 1.4
-    * The directories overview reports each directory's object count, last change, what the caller may do (`can`) and its export formats, and can list blueprints that are not enabled yet (`include=available`)
-    * Directory metadata lists every data field with its filter control (yes/no, choice, date range, number range or text), whether the caller may export, and whether objects keep their own media
-    * Typed list filters: `filters[field][from]`, `[to]`, `[contains]` and lists of accepted values, alongside the exact matches that already worked
-    * List columns can be chosen per request with `fields=a,b,c`
-    * `POST /flex-objects/{type}/batch` updates or deletes up to 500 objects in one request and reports every key on its own
-    * Export as CSV, JSON or YAML of the current list view (search, filters, sort and selected keys applied)
-    * Draft media: files added while creating an object wait in a private draft owned by the uploader and move into the object's folder when it is saved. An upload answers with the names the files were stored under in `meta.uploaded`, and a create that could not move some of them answers with `meta.media_failed` and keeps the draft
-    * `GET /flex-objects/{type}/count`, used for live sidebar counts in Admin2
-    * `bin/plugin flex-objects doctor` checks every directory for broken YAML, missing files and classes, unwritable storage, unknown list or search fields and directories no group may use; super admins see the same findings in Admin2
-    * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint with the trash on, with `--storage` and `--enable`
-    * New `flex_batch_objects` MCP tool
-    * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
-    * Relations (`type: relation` fields, Grav 2.2.43): every object carries its label in `__label` and the key and label of each related object in `__related`, and `include=` brings the related objects along. Labels are built only from fields the caller may see
-    * `GET /flex-objects/{type}/{key}/related/{name}` lists the objects a relation leads to, in either direction, as the related directory's own list. A relation the caller may not follow answers 404 like an unknown one
-    * Deletes follow each relation's `on_delete` and are checked before anything is written: a blocked delete answers 409 `flex_restricted` with what still points at the object, one that is too large 409 `flex_delete_too_large`, and one that would change objects the caller may not change 403 `flex_delete_forbidden` (changing accounts needs a super admin, and a relation field the caller can't see is never cleared for it). Batch delete reports these per key, and the deletes of one batch change at most 500 other objects together
-    * `GET /flex-objects/{type}/{key}/references` says what deleting an object would block, clear or also delete
-    * Directory metadata lists `relations` (each relation field, and the relations pointing at the directory with their panel), relation fields with the directory they point at, and index fields
-    * Filters and sorting on relation fields and `index: true` fields read the directory index, so only the page of objects is loaded, and `filters[field][in]=a,b` matches any of several keys
-    * The doctor checks relations: unknown or disabled targets, relations inside lists, reverse names that clash, cascades that would delete accounts, `nullify` on required fields, fields that can't be indexed, delete loops between directories and keys of objects that no longer exist
-    * New `flex_list_related` and `flex_get_references` MCP tools, and `include` on `flex_get_object` and `flex_list_objects`
-    * A `database:` plugin setting (with its own Database section) for the one database behind database storage: SQLite by default, MySQL, MariaDB or PostgreSQL, a table prefix so two sites can share a database, and an optional named connection of the Database plugin. Nothing connects until a directory uses it
-    * The plugin creates its own tables (`flex_objects`, `flex_values`) on SQLite by itself and on server databases with `bin/plugin flex-objects db migrate`; `db status` shows the engine, the target without credentials and pending steps
-    * Database storage (`storage: database` in a short-form blueprint, or `data.storage: database` in `user/config/flex/<type>.yaml`): objects live in the plugin's database as JSON with every type kept, their media in `user/data/flex-objects/.media/<type>/<key>/`, and create, update, delete, rename, copy and per-object media work as with folder storage
-    * Database storage keeps the values of searched, listed, filterable, relation and `index: true` fields in a values table, worked out in PHP with the same rules the list filters use. Passwords, 2FA secrets and other credential fields are never written there
-    * When a blueprint gains or loses such fields, the stored values follow: new fields are filled in batches by the next requests (two seconds at most each) or by `bin/plugin flex-objects db reindex [type] [--full]`, and are used only once they are complete. `db status` lists each database directory with its object count and any fields still being filled
-    * Collection builder API for super admins: `GET /flex-objects/builder/palette`, `GET` and `PUT /flex-objects/{type}/builder`, `POST /flex-objects/builder/preview` and `POST /flex-objects/builder`. It edits and creates short-form blueprints in `user/blueprints/flex-objects/` only, keeps fields and settings it can't edit exactly as they were, checks every change with the doctor before writing, refuses a file changed since it was loaded, and keeps the last 20 versions of each blueprint in `user/data/flex-objects/.blueprint-backups/`
-    * New collections from the builder keep deleted objects in the trash for 30 days by default, and can be enabled in the same request
-    * The directories overview lists `builder` in `meta.features` and each directory's `builder` status (editable, or why not) when the caller may use the builder
-    * The doctor can check a blueprint before it is written to disk
-    * `bin/plugin flex-objects migrate-storage <type> --to=database|files` moves a directory between file storage and database storage, in both directions. It copies the objects in sorted batches with their created and updated times and their media folders, then checks every object (a hash of each row, the index values, each media file), and `--switch` makes the directory use the new storage only after a clean check by setting `data.storage` in `user/config/flex/<type>.yaml` (the old file is kept as `.bak`)
-    * `migrate-storage --dry-run` lists the counts, the media size, keys the database can't take (`/`, `..`, a leading dot, more than 191 bytes) and rows that can't be read, before anything is written. A run that stopped carries on after its last key when run again (`--restart` starts over), the old data is never deleted, and a target that already holds other rows is refused unless `--prune`, also when they came from an earlier move that finished
-    * While `migrate-storage` runs, the directory can't be changed: saves, deletes and media uploads and deletes are refused and the API answers 503 `flex_storage_migrating` with `Retry-After: 60`. A crashed run leaves the directory read-only until the command is run again or `migrate-storage <type> --unlock` removes its lock
-    * Lists of a database storage directory are answered by the database: one query finds the page of keys and the total, and only the objects on the page are loaded. Filters, search, sort, pages, `keys=`, exports, `/related` lists and the delete check all use it, with the same field and permission checks first. A request it can't answer exactly (a case-sensitive search, a sort by a multiple relation or by `updated_timestamp`) is answered in memory as before, after the conditions the database can answer have narrowed the objects down. On SQLite, 100,000 objects give a filtered, searched and sorted page in about 80 ms and a count in 7 ms
-    * Trash: a directory with `trash: true` (30 days) or `trash: { days: N }` (0 keeps entries until purged) in its blueprint or `user/config/flex/<type>.yaml` keeps deleted objects with their media in `user/data/flex-objects/.trash/`, the same for every storage type. A delete and everything it cascades to are one batch, which also records the references the delete cleared and the cascaded objects of directories without trash. Off unless a blueprint asks for it, and never for accounts, groups or pages
-    * Trash API: `GET /flex-objects/{type}/trash` (needs `delete`; `search` matches label or key), `GET /flex-objects/{type}/trash/{id}` (also needs `read`; the object as `show` gives it to the caller), `POST .../trash/{id}/restore` with `scope: batch` (the default) or `entry`, `DELETE .../trash/{id}` to purge a batch and `DELETE /flex-objects/{type}/trash` to empty the type
-    * Restoring brings a batch back parents first through the normal save, puts the media back and re-links the cleared references that are still empty. It needs `create` on every type it restores (403 `flex_trash_forbidden`), refuses to write over a live object (409 `flex_trash_conflict`) or to bring back an entry alone while the object it cascades from is gone (409 `flex_trash_dangling`), and reports re-links it skipped (`changed`, `missing`, `forbidden`) and relations that point at objects that are gone. An entry leaves the trash only once its object, media and re-links are all written; what couldn't be is listed in `failed` and a second restore finishes it
-    * Deletes to the trash answer with the entry that restores them (`X-Flex-Trash-Entry`, and `trash` per key in a batch delete); `?permanent=1` (or `permanent: true` in a batch delete) skips the trash. Directory metadata has `trash: { enabled, days, count }` and the directories overview lists `trash` in `meta.features`
-    * Trash retention: batches are purged once their newest entry is older than its directory's days, on trash lists and writes (at most once an hour per type) and daily by the `flex-objects-trash` scheduler job. `bin/plugin flex-objects trash <list|restore|purge> <type> [id] [--scope=entry] [--all]` does the same as the API from the command line
-    * `meta.features` of the directories overview lists what the server supports: `relations`, `trash`, `builder` (for callers who may use it) and `database`. Each directory says where it keeps its objects (`storage`: `files` or `database`; directory metadata adds the `engine` for super admins). The trash list's `meta.trash` carries the entry `count`
-    * New `flex_list_trash` and `flex_restore_trash` MCP tools; `flex_delete_object` and `flex_get_directory` say how the trash works. Purging the trash and the builder stay out of the tools
-    * The doctor checks database storage: a storage type that isn't registered, a missing PDO driver, a connection that fails (never printing credentials), an invalid table prefix, schema steps the `auto_migrate` policy won't apply, a flex type over 64 characters, and accounts, groups, pages or an own index class on database storage. It warns while query values are being rebuilt and about `data.ordering` on a field that isn't an index field, and notes a custom object class
-    * The doctor reports `trash` on accounts, groups and pages, a migration lock that is still in place (with the `--unlock` hint after an hour), the data a finished move left behind, what the trash holds, and file directories above 5,000 objects
-    * The doctor warns about a directory whose type is a name the API and Admin2 use in their own routes (`blueprints`, `builder`, `config`, `drafts`, `new`, `trash`)
-    * The doctor warns when the default order or a detail panel's sort names a relation that holds several keys, which has no order of its own
+    * **Short-form blueprints**: a title and `form.fields` with a few field hints (`list`, `search`, `filter`) make a complete collection. Storage, list columns, search, menu, route and a `flex.<type>` permission group are filled in for you
+    * **Relations**: `type: relation` fields link objects across collections, followed in both directions in Twig, the API and Admin2, with `restrict`, `nullify` or `cascade` on delete and a check of everything a delete would change before anything is written
+    * **Database storage**: `storage: database` keeps a collection in SQLite, MySQL, MariaDB or PostgreSQL, and the database answers lists, filters, search and counts (on SQLite, a filtered page of 100,000 objects in about 80 ms)
+    * **Moving storage**: `bin/plugin flex-objects migrate-storage` moves a collection between files and the database with its media, checks every object, can be resumed, and switches over only after a clean check
+    * **Trash**: `trash: true` keeps deleted objects and their media for 30 days (or `days: N`). Restoring brings back everything the delete removed and the references it cleared; purge, retention and a scheduler job keep it tidy
+    * **Collection builder** for super admins in Admin2: create collections and edit their fields without YAML, with a review of the changes, checks before saving and the last 20 versions kept
+    * **Doctor**: `bin/plugin flex-objects doctor` (and Admin2, for super admins) checks blueprints, storage, relations, database settings and the trash, and says how to fix what it finds
+    * `bin/plugin flex-objects new <type>` writes a starter collection
+    * API: typed filters (ranges, contains, lists of values), chosen list columns, batch update and delete of up to 500 objects, exports as CSV, JSON or YAML, live counts, related lists, delete checks, the trash, the builder, and each collection's storage in its metadata
+    * New MCP tools for batches, relations, delete checks and the trash
+    * Files uploaded while creating an object wait in a private draft until it is saved
+    * A Collections entry in the Admin2 sidebar
 2. [](#improved)
-    * Restoring from the trash re-links the references of each directory in one write with one index rebuild, and rebuilds each index once after the objects are back: a genre 391 of 2,000 books pointed at restores in 0.25 s instead of 8.6 s
-    * A restored object on folder or file storage gets back the exact bytes of its data file (pretty-printed JSON, YAML quoting and comments), instead of the file as the formatter writes it
-    * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
-    * README rewritten for the short form, Grav 2 and Admin2
-    * Blueprint fields of a `data-options@` select now get their options and filter control in the directory metadata
-    * Sidebar entries of directories with a generated `flex.<type>` group respect the API key scope cap
-    * A large batch names only the list and the action in `X-Invalidates`, so proxies do not reject the response header
-    * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
-    * Directory metadata says per field whether the caller can show it as a list column (`selectable`), so the column chooser also offers fields with `filter: false`
-    * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
-    * Changing a relation field needs `list` on the directory it points at, and a key that doesn't exist there is a validation error naming the field
-    * The user groups metadata offers the `members` relation from accounts, so a group's page can list its members
-    * README: a "Relations" section built around books and authors
-    * README: sections for database storage, moving data, the trash and building a collection in Admin2
-    * Needs Grav 2.2.43 or later and PHP 8.3 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
-    * Object counts of database storage directories (overview, sidebar badge, `/count`) come from one query instead of the directory index
-    * A directory's default list order on a data field sorts by value (empty values first, then numbers, then text in natural order, ties by key), like `sort=` on that field
+    * The account editor in Admin2 picks groups with the relation picker
+    * Deleting or restoring an object that many others point at writes each collection once (a genre that 391 books point at restores in 0.25 s instead of 8.6 s)
+    * A restored object on file storage gets its original file back, byte for byte
+    * Sorting by a field orders text naturally and gives every page the same order
+    * The contacts sample is a short-form blueprint, and the README is rewritten for Grav 2 and Admin2, with sections on relations, database storage and the trash
+    * Needs Grav 2.2.43, PHP 8.3, API 1.1.37 and Admin2 2.2.32. Grav 1.7 and the classic admin stay on the 1.4.x line
+    * Bundles grav-db-kit 1.0.8
 3. [](#bugfix)
-    * `migrate-storage` applies the `auto_migrate` policy before it starts, so a move to a fresh SQLite database sets the schema up instead of asking for `db migrate`
-    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
-    * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
-    * Exports, and lists of a directory without `admin.list.fields`, leave out password and 2FA fields, account credentials and fields `security@` hides
-    * The sidebar badge counts from the index, like the overview and `/count`, so it no longer hides unpublished objects
-    * An explicit deny on `flex.<type>.<action>` is no longer overridden by the old `admin.flex-object.<action>` grant
-    * CSV exports also guard cells that start with a newline or spaces before a formula character
-    * Value filters on non-toggle fields no longer match empty values (a country `no` or `0` matched every empty field), and stored `true`/`false` strings work for toggles
-    * A blueprint with broken YAML no longer stops every API request with an error; it is left out of the sidebar and permissions and reported by the doctor
-    * A filtered or searched list sorted by `storage_timestamp` came back in key order
-    * Password, 2FA and `security@` fields that sit inside a `list` field stay out of exports and list columns, also when named with an entry number (`connections.0.api_key`), and a `security@` or password field named in `admin.list.fields` is no longer returned, filtered or sorted
-    * The account and group directories keep these rules on their own list columns, and a blueprint that can not be initialised no longer opens every field: filters and sort take the list columns, lists return only plain list column values and the export answers with an error that points at the doctor
-    * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own or with a generated `flex.<type>` group
-    * Credential names such as `Password` or `Twofa_Secret` are matched whatever their letter case
-    * `search=` only reads the search fields the caller may read: never password, 2FA or `security@` fields, and only the list columns for a caller without `read`
-    * Password and `security@` fields inside a section, fieldset or element of a list, or inside an `array: true` field, stay out of exports and list columns, and so do list entries stored under a key with a dot in it (a host name or an email)
-    * A `security@` field is checked against the account behind an API key, and stays hidden from a key whose scopes do not carry the permission its rule asks for
-    * A blueprint that can not be initialised still keeps password and `security@` list columns, filters and sorting out, and one whose fields can not be read at all returns only the key
-    * The directory's default order is skipped when it names a field the caller may not read
-    * `sort=` on a field orders text naturally and ignores letter case, puts empty values first (last when descending) and gives every page the same order
-    * Fields that `flex-ignore@` leaves out of saving, list columns the blueprint does not declare and detail relation keys can be filtered and sorted again
-    * A filter on a field that holds a date object no longer fails
-    * Detail rows under a parent row (`admin.list.detail`) match their foreign key again for anyone who may list, whatever the field's filter setting, instead of showing every row. Only relations of enabled directories the caller may list count
-    * An account that only holds the old `admin.super` no longer sees a directory in the sidebar that is explicitly denied to it
-    * `order[]=desc` in a list request no longer raises a PHP warning
+    * Lists, filters, sorting, search, exports and object responses never include password, 2FA or credential fields, or fields `security@` hides from the caller, and a save only writes the fields the caller may see
+    * An explicit `flex.<type>` deny wins over older grants, API key scopes apply to sidebar entries and `security@` fields, and an account holding only `admin.super` no longer sees a denied collection
+    * Filters on toggles, dates, empty values and lists match what they should, and detail rows under a parent row match their parent again
+    * A blueprint with broken YAML no longer breaks every API request; the doctor reports it instead
+    * Validation errors answer 422 in plain text, naming each field
+    * A `key` sent with a create or update is no longer saved as a stray field
+    * The sidebar badge counts unpublished objects too, like the overview
+    * CSV exports guard more cells that could start a formula
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
-    * An account holding only `api.super` now gets the fields guarded by `security@: admin.super` in directory metadata, as it does on every other route
-    * A create or update that fails validation (such as a relation key that does not exist) answers 422 in plain text instead of HTML, with the key of each field that failed in `errors`
-    * A `key` sent with a create or update is no longer saved as a stray field, where it was read back as the object's key, so a create answered with a key no object had. The storage still gives the key, from the directory's key field when it has one
-    * Object responses (`show`, `create`, `update`) leave out password and 2FA fields, account credentials and fields `security@` hides from the caller, as the list endpoints do; a save keeps those fields as stored, and the ETag changes with every stored change without giving away a hidden value
-    * A save writes the fields the caller is shown (also for an account holding only `api.super`, or an API key) and never one it may not read. Values inside a list's entries that the caller is not sent stay with their entries when it renames, moves or removes entries; a save that both edits entries in place and adds or removes others answers 422
 
 # v1.4.23
 ## 12/10/2026

@@ -85,28 +85,29 @@ class DoctorStorageTest extends TestCase
     }
 
     #[Test]
-    public function database_storage_without_a_registered_storage_type_is_an_error(): void
+    public function an_unregistered_storage_type_falls_back_to_file_storage_with_an_error(): void
     {
         $this->bareGrav();
         $this->setRegistry([]);
         $blueprint = ['title' => 'Books', 'storage' => 'database', 'form' => ['fields' => ['title' => ['type' => 'text']]]];
+        // The bare Grav has no `user-data://` stream for the fallback path; a site has one.
+        set_error_handler(static fn (int $no, string $message): bool => str_contains($message, 'Unable to find the wrapper "user-data"'), E_WARNING);
 
-        // Core's normaliser refuses the short form and the site config alike, and the hint says what to update.
+        // Core falls back to the default file storage for the short form and the site config alike; the doctor
+        // names the type it asked for and what to fix.
         foreach ([[$blueprint, []], [['title' => 'Books', 'form' => $blueprint['form']], ['data' => ['storage' => 'database']]]] as [$source, $site]) {
             $items = $this->doctor->checkBlueprintArray('books', $source, $this->dir . '/books.yaml', $site);
             self::assertSame('error', $items[0]['level']);
-            self::assertStringContainsString('needs the flex-objects plugin 2.0 or newer', $items[0]['message']);
-            self::assertStringContainsString('flex-objects plugin 2.0, enabled', $items[0]['hint']);
+            self::assertSame('books asks for storage type `database`, which is not registered, so it uses the default file storage `user-data://flex-objects/books.json`.', $items[0]['message']);
+            self::assertStringContainsString('flex-objects plugin 2.0 is enabled', $items[0]['hint']);
         }
 
-        // A directory that loaded with another storage while its blueprint asks for the database (a core that
-        // doesn't know the key, or a site setting) is told that nothing registers it.
-        $items = $this->doctor->checkDirectory($this->directory(['data.storage' => $this->dir . '/data/books.json'], blueprint: ['storage' => 'database']));
+        $items = $this->doctor->checkBlueprintArray('books', ['storage' => 'databse'] + $blueprint, $this->dir . '/books.yaml');
         self::assertSame('error', $items[0]['level']);
-        self::assertSame('books asks for `storage: database`, but the database storage type is not registered, so it uses file storage.', $items[0]['message']);
-        self::assertStringContainsString('2.2.43', $items[0]['hint']);
-        $items = $this->doctor->checkDirectory($this->directory(['data.storage' => $this->dir . '/data/books.json'], blueprint: ['storage' => ['type' => 'database']]));
-        self::assertSame('error', $items[0]['level']);
+        self::assertStringContainsString('storage type `databse`', $items[0]['message']);
+        self::assertStringContainsString('Fix the name', $items[0]['hint']);
+
+        restore_error_handler();
 
         $this->setRegistry(['database' => DatabaseStorage::class]);
         self::assertSame([], $this->problems($this->doctor->checkBlueprintArray('books', $blueprint, $this->dir . '/books.yaml')));

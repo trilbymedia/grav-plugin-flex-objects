@@ -3,7 +3,7 @@
         'name' => 'getgrav/grav-plugin-flex-objects',
         'pretty_version' => 'dev-develop',
         'version' => 'dev-develop',
-        'reference' => '1f967b7a74d6540b3c1c16e825baddffee82c501',
+        'reference' => '14b9fbfef952b3340b47fec0ff2d99bc6edd143e',
         'type' => 'grav-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -11,9 +11,9 @@
     ),
     'versions' => array(
         'getgrav/grav-db-kit' => array(
-            'pretty_version' => '1.0.7',
-            'version' => '1.0.7.0',
-            'reference' => '82c4265f84d4724a83e152044fab3a9dbfa86a67',
+            'pretty_version' => '1.0.8',
+            'version' => '1.0.8.0',
+            'reference' => '2e351cbfafd1984c20f9600994ca35cfc3afc971',
             'type' => 'library',
             'install_path' => __DIR__ . '/../getgrav/grav-db-kit',
             'aliases' => array(),
@@ -22,7 +22,7 @@
         'getgrav/grav-plugin-flex-objects' => array(
             'pretty_version' => 'dev-develop',
             'version' => 'dev-develop',
-            'reference' => '1f967b7a74d6540b3c1c16e825baddffee82c501',
+            'reference' => '14b9fbfef952b3340b47fec0ff2d99bc6edd143e',
             'type' => 'grav-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

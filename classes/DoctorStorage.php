@@ -88,7 +88,7 @@ trait DoctorStorage
         $class = is_array($storage) ? ($storage['class'] ?? null) : null;
 
         if (!is_string($class) || !is_a($class, DatabaseStorage::class, true)) {
-            return $this->checkDatabaseAlias($directory);
+            return $this->checkUnknownStorage($directory);
         }
 
         if (strlen($type) > DatabaseStorage::TYPE_MAX) {
@@ -152,31 +152,26 @@ trait DoctorStorage
     }
 
     /**
-     * `storage: database` asked for, but the alias isn't registered, so the directory quietly uses files.
+     * A storage type name nothing registers (a typo, or a plugin that isn't installed): core falls back to the default
+     * file storage and records the name in `data.storage_unknown`.
      *
      * @return list<array{level: string, message: string, hint: string}>
      */
-    private function checkDatabaseAlias(FlexDirectory $directory): array
+    private function checkUnknownStorage(FlexDirectory $directory): array
     {
-        try {
-            $requested = $directory->getBlueprint()->get('storage');
-        } catch (Throwable) {
-            return [];
-        }
-        $type = is_array($requested) ? ($requested['type'] ?? null) : $requested;
-        if ($type !== 'database') {
+        $name = $directory->getConfig('data.storage_unknown');
+        if (!is_string($name) || $name === '') {
             return [];
         }
 
-        $registered = method_exists(FlexDirectoryConfig::class, 'getStorageType') && FlexDirectoryConfig::getStorageType('database') !== null;
-        if ($registered) {
-            // Site config (`data.storage`) names another storage and wins over the blueprint.
-            return [];
-        }
+        $type = $directory->getFlexType();
+        $hint = $name === 'database'
+            ? 'Make sure the flex-objects plugin 2.0 is enabled.'
+            : sprintf('Fix the name (flex-objects registers `database`), or give a folder or file path, such as `user-data://flex-objects/%s.json`.', $type);
 
         return [$this->error(
-            "{$directory->getFlexType()} asks for `storage: database`, but the database storage type is not registered, so it uses file storage.",
-            'Update Grav to 2.2.43 or newer and make sure the flex-objects plugin 2.0 is enabled.'
+            sprintf('%s asks for storage type `%s`, which is not registered, so it uses the default file storage `user-data://flex-objects/%s.json`.', $type, $name, $type),
+            $hint
         )];
     }
 

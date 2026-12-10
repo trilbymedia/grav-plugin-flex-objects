@@ -18,7 +18,7 @@
     "ext-json": "*",
     "ext-mbstring": "*",
     "ext-pdo": "*",
-    "getgrav/grav-db-kit": "^1.0.7"
+    "getgrav/grav-db-kit": "^1.0.8"
   },
   "autoload": {
     "psr-4": {

@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8c0179743c5be87aa8132c98b1af0b22",
+    "content-hash": "4ed069a20aefc91d89acf12f19419019",
     "packages": [
         {
             "name": "getgrav/grav-db-kit",
-            "version": "1.0.7",
+            "version": "1.0.8",
             "source": {
                 "type": "git",
                 "url": "https://github.com/getgrav/grav-db-kit.git",
-                "reference": "82c4265f84d4724a83e152044fab3a9dbfa86a67"
+                "reference": "2e351cbfafd1984c20f9600994ca35cfc3afc971"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/getgrav/grav-db-kit/zipball/82c4265f84d4724a83e152044fab3a9dbfa86a67",
-                "reference": "82c4265f84d4724a83e152044fab3a9dbfa86a67",
+                "url": "https://api.github.com/repos/getgrav/grav-db-kit/zipball/2e351cbfafd1984c20f9600994ca35cfc3afc971",
+                "reference": "2e351cbfafd1984c20f9600994ca35cfc3afc971",
                 "shasum": ""
             },
             "require": {
@@ -64,8 +64,8 @@
                 "issues": "https://github.com/getgrav/grav-db-kit/issues",
                 "source": "https://github.com/getgrav/grav-db-kit"
             },
-            "time": "2026-11-16T20:03:45+00:00",
-            "published-time": "2026-11-16T20:03:50+00:00"
+            "time": "2026-12-10T18:32:48+00:00",
+            "published-time": "2026-12-10T18:32:54+00:00"
         }
     ],
     "packages-dev": [],

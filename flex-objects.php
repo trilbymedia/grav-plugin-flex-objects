@@ -65,10 +65,7 @@ class FlexObjectsPlugin extends Plugin
      */
     public static function checkRequirements(): bool
     {
-        // A development checkout of core keeps the last released version number until its own release; it qualifies
-        // once it has the Flex classes 2.2.43 brings.
-        return version_compare(GRAV_VERSION, static::MIN_GRAV_VERSION, '>=')
-            || class_exists(\Grav\Framework\Flex\FlexDeletePlan::class);
+        return version_compare(GRAV_VERSION, static::MIN_GRAV_VERSION, '>=');
     }
 
     /**
@@ -898,6 +895,11 @@ class FlexObjectsPlugin extends Plugin
      */
     public function onApiBlueprintResolved(Event $event): void
     {
+        if (($event['context'] ?? null) === 'account') {
+            $event['fields'] = static::groupsAsRelation((array) $event['fields']);
+
+            return;
+        }
         if (($event['context'] ?? null) !== 'plugin-page') {
             return;
         }
@@ -915,6 +917,32 @@ class FlexObjectsPlugin extends Plugin
         $fields = $event['fields'];
         $fields = $this->appendTab($fields, $cacheTab);
         $event['fields'] = $fields;
+    }
+
+    /**
+     * The account form's `groups` select becomes the relation picker in Admin2. Core's account.yaml keeps the select
+     * so Admin2 releases without the picker still edit groups; this plugin requires an Admin2 that has it. The
+     * options and stored values are unchanged: the picker chooses from the same group names.
+     *
+     * @param array $fields Serialized blueprint fields
+     * @return array
+     */
+    public static function groupsAsRelation(array $fields): array
+    {
+        foreach ($fields as $i => $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            if (($field['name'] ?? null) === 'groups' && ($field['type'] ?? null) === 'select') {
+                $field['type'] = 'relation';
+                $field['to'] = 'user-groups';
+            } elseif (is_array($field['fields'] ?? null)) {
+                $field['fields'] = static::groupsAsRelation($field['fields']);
+            }
+            $fields[$i] = $field;
+        }
+
+        return $fields;
     }
 
     /**

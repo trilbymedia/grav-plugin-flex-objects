@@ -122,10 +122,20 @@ final class Lease
         $now = $this->clock->now();
         $ttl = max(1, $ttl ?? $this->options->lockTtl);
 
+        $expires = $now + $ttl;
         $renewed = $this->db->execute(
             "UPDATE {$this->tables->locks} SET expires_at = ? WHERE name = ? AND locked_by = ?",
-            [$now + $ttl, $name, $owner]
+            [$expires, $name, $owner]
         ) === 1;
+
+        // MySQL counts changed rows, so writing the expiry already stored (a second renew in the
+        // same second) reports 0. The row is still ours when it carries that expiry and our owner.
+        if (!$renewed) {
+            $renewed = (int)$this->db->fetchValue(
+                "SELECT COUNT(*) FROM {$this->tables->locks} WHERE name = ? AND locked_by = ? AND expires_at = ?",
+                [$name, $owner, $expires]
+            ) === 1;
+        }
 
         if (!$renewed) {
             unset($this->held[$name]);
