@@ -144,6 +144,47 @@ class TrashRestoreTest extends TrashTestCase
     }
 
     #[Test]
+    public function a_restored_object_gets_back_the_bytes_its_file_had(): void
+    {
+        $this->seed();
+        // Pretty-printed JSON in its own key order, as another tool or a person wrote it.
+        $file = self::$root . '/data/books/hobbit/item.json';
+        $json = "{\n    \"title\":   \"The Hobbit\",\n    \"genres\": [\"fantasy\", \"children\"],\n    \"author\": \"tolkien\"\n}\n";
+        file_put_contents($file, $json);
+        $this->directories['books']->clearCache();
+
+        // YAML with quoting, a comment and a key order the formatter would not write.
+        $blueprint = self::$root . '/blueprints/poems.yaml';
+        file_put_contents($blueprint, "title: Poems\ntype: flex-objects\nform:\n  fields:\n    title:\n      type: text\n    lines:\n      type: text\n");
+        $this->directories['poems'] = new \Grav\Framework\Flex\FlexDirectory('poems', $blueprint, ['enabled' => true, 'trash' => true, 'data' => ['storage' => [
+            'class' => \Grav\Framework\Flex\Storage\FolderStorage::class,
+            'options' => ['folder' => self::$relative . '/data/poems', 'formatter' => ['class' => \Grav\Framework\File\Formatter\YamlFormatter::class]],
+        ]]]);
+        \Grav\Common\Grav::instance()['flex']->addDirectory($this->directories['poems']);
+        $yamlFile = self::$root . '/data/poems/ode/item.yaml';
+        mkdir(dirname($yamlFile), 0775, true);
+        $yaml = "# kept by hand\nlines: '3'\ntitle: \"Ode\"\n";
+        file_put_contents($yamlFile, $yaml);
+        self::assertSame('Ode', $this->get('poems', 'ode')?->getProperty('title'));
+
+        $this->delete('books', 'hobbit');
+        $this->delete('poems', 'ode');
+        self::assertFileDoesNotExist($file);
+        self::assertFileDoesNotExist($yamlFile);
+
+        $this->trash->restore('books', $this->entryOf('books', 'hobbit')['id']);
+        $this->trash->restore('poems', $this->entryOf('poems', 'ode')['id']);
+
+        self::assertSame($json, file_get_contents($file));
+        self::assertSame($yaml, file_get_contents($yamlFile));
+        // The index and the objects read the same data.
+        $this->directories['books']->clearCache();
+        self::assertSame(['fantasy', 'children'], $this->get('books', 'hobbit')?->getNestedProperty('genres'));
+        self::assertSame('3', $this->get('poems', 'ode')?->getProperty('lines'));
+        self::assertSame(['hobbit'], $this->directories['books']->getIndex()->filterBy(['author' => 'tolkien', 'genres' => 'children'])->getKeys());
+    }
+
+    #[Test]
     public function a_changed_single_relation_and_a_missing_referrer_are_skipped(): void
     {
         $this->seed();

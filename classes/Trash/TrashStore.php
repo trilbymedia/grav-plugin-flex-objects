@@ -106,12 +106,13 @@ final class TrashStore
 
     /**
      * Write an entry as pending, with a copy of the media folder (every file but `$exclude`, the object's own data
-     * file when it lives in that folder).
+     * file when it lives in that folder) and of the object's own data file (`$dataFile`), kept byte for byte under
+     * `object/` and named in the entry's `data_file`.
      *
      * @param array<string, mixed> $entry Must hold a valid `type` and `id`.
      * @throws RuntimeException When anything can't be written; nothing is left behind.
      */
-    public function begin(array $entry, ?string $mediaFolder = null, ?string $exclude = null): void
+    public function begin(array $entry, ?string $mediaFolder = null, ?string $exclude = null, ?string $dataFile = null): void
     {
         $path = $this->pendingPath($entry['type'] ?? null, $entry['id'] ?? null);
         try {
@@ -119,6 +120,14 @@ final class TrashStore
             $entry['media'] = false;
             if ($mediaFolder !== null && is_dir($mediaFolder)) {
                 $entry['media'] = $this->copyTree($mediaFolder, $path . '/media', $exclude) > 0;
+            }
+            unset($entry['data_file']);
+            if ($dataFile !== null && is_file($dataFile)) {
+                $this->makeDir($path . '/object');
+                if (!@copy($dataFile, $path . '/object/' . basename($dataFile))) {
+                    throw new RuntimeException('could not copy the data file');
+                }
+                $entry['data_file'] = basename($dataFile);
             }
             $this->writeJson($path . '/entry.json', $entry);
         } catch (\Throwable $e) {
@@ -220,6 +229,22 @@ final class TrashStore
         $path = $this->entryPath($type, $id) . '/media';
 
         return is_dir($path) ? $path : null;
+    }
+
+    /**
+     * The copy of an entry's data file as it was stored, or null when it has none.
+     *
+     * @param array<string, mixed> $entry
+     */
+    public function dataFile(array $entry): ?string
+    {
+        $name = $entry['data_file'] ?? null;
+        if (!is_string($name) || $name === '' || $name !== basename($name)) {
+            return null;
+        }
+        $file = $this->entryPath($entry['type'] ?? null, $entry['id'] ?? null) . '/object/' . $name;
+
+        return is_file($file) ? $file : null;
     }
 
     /**

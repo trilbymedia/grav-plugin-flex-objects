@@ -11,6 +11,8 @@ use Grav\Framework\Flex\FlexDeletePlan;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use Grav\Framework\Flex\Storage\FolderStorage;
 use RuntimeException;
 use Throwable;
 use function array_diff;
@@ -309,6 +311,8 @@ final class TrashManager
         } catch (Throwable) {
             $row = null;
         }
+        // The object's own data file, kept as it is so a restore can put back the same bytes.
+        $dataFile = is_array($row) ? $this->dataFileOf($storage, $storageKey) : null;
         if (!is_array($row)) {
             $row = $object->prepareStorage();
         }
@@ -352,7 +356,7 @@ final class TrashManager
         ];
 
         // Throws when the copy can't be written: the delete doesn't happen.
-        $this->store->begin($entry, $media, $exclude);
+        $this->store->begin($entry, $media, $exclude, $dataFile);
         $this->pending[$objectId] = ['type' => $type, 'id' => $id, 'head' => $head, 'info' => $info, 'root' => $batch['root']];
     }
 
@@ -733,6 +737,7 @@ final class TrashManager
         } else {
             $object = $this->objectOf($directory, $entry);
             $object->save();
+            $this->putBackDataFile($directory, $object, $entry);
         }
 
         $media = $this->store->mediaPath((string)$entry['type'], (string)$entry['id']);
@@ -755,6 +760,62 @@ final class TrashManager
         }
 
         return null;
+    }
+
+    /**
+     * The file a storage keeps one object's data in (folder and file storages), or null when the object has none of
+     * its own: a single-file storage keeps every object in one file, a database has no file.
+     */
+    private function dataFileOf(FlexStorageInterface $storage, string $storageKey): ?string
+    {
+        if (!$storage instanceof FolderStorage) {
+            return null;
+        }
+        try {
+            $file = self::absolute($storage->getPathFromKey($storageKey));
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_file($file) ? $file : null;
+    }
+
+    /**
+     * After a restored object is saved, put back the bytes its data file had when it was deleted, so the file comes
+     * back exactly as it was (pretty printing, YAML quoting and key order included) and not as the formatter writes it.
+     * The data is the same, as the trash row was read from those bytes. Kept only when the file has the same name as
+     * then (the directory's format did not change); its modification time stays the one the save gave it, so the
+     * index sees no change. A re-link of the object later in the restore saves it again as usual.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function putBackDataFile(FlexDirectory $directory, FlexObjectInterface $object, array $entry): void
+    {
+        $original = $this->store->dataFile($entry);
+        if ($original === null) {
+            return;
+        }
+        $file = $this->dataFileOf($directory->getStorage(), $object->getStorageKey());
+        if ($file === null || basename($file) !== basename($original)) {
+            return;
+        }
+        $bytes = @file_get_contents($original);
+        if (!is_string($bytes)) {
+            return;
+        }
+        clearstatcache(true, $file);
+        $mtime = @filemtime($file);
+        $tmp = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, $bytes) === false || !@rename($tmp, $file)) {
+            // The file the save wrote stays: the same data, formatted anew.
+            @unlink($tmp);
+
+            return;
+        }
+        if ($mtime !== false) {
+            @touch($file, $mtime);
+        }
+        clearstatcache(true, $file);
     }
 
     /**

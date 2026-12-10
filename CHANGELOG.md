@@ -50,6 +50,7 @@
     * The doctor warns when the default order or a detail panel's sort names a relation that holds several keys, which has no order of its own
 2. [](#improved)
     * Restoring from the trash re-links the references of each directory in one write with one index rebuild, and rebuilds each index once after the objects are back: a genre 391 of 2,000 books pointed at restores in 0.25 s instead of 8.6 s
+    * A restored object on folder or file storage gets back the exact bytes of its data file (pretty-printed JSON, YAML quoting and comments), instead of the file as the formatter writes it
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
     * Blueprint fields of a `data-options@` select now get their options and filter control in the directory metadata
