@@ -25,7 +25,7 @@ use function array_keys;
  * authorizes the action. Directories without that map fall back to the flex
  * authorize rule. A directory whose blueprint has no `config.admin` gets a
  * generated `flex.<type>` group, and the old `admin.flex-object.<action>`
- * grant still authorizes it.
+ * grant still authorizes it, unless the group's own rule is explicitly denied.
  *
  * Super-admin short-circuiting is intentionally left to callers, since each
  * context resolves super-admin scope differently.
@@ -40,14 +40,21 @@ final class DirectoryPermission
     ): bool {
         $permissions = $directory->getConfig('admin.permissions');
         if ($permissions) {
+            $denied = false;
             foreach (array_keys($permissions) as $prefix) {
-                if ($resolver->resolve($user, $prefix . '.' . $action)) {
+                $state = $resolver->resolve($user, $prefix . '.' . $action);
+                if ($state === true) {
                     return true;
                 }
+                $denied = $denied || $state === false;
             }
 
             // A `flex.<type>` group generated from a blueprint without `config.admin`: the generic
-            // `admin.flex-object.<action>` grant that reached the directory before keeps working.
+            // `admin.flex-object.<action>` grant that reached the directory before keeps working, but only while
+            // the group's own rule is unset. An explicit deny stays a deny.
+            if ($denied) {
+                return false;
+            }
             $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', $action) : null;
 
             return $legacy !== null && (bool) $resolver->resolve($user, $legacy);

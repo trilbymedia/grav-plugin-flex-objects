@@ -31,6 +31,8 @@ class FlexApiControllerBatchTest extends TestCase
 {
     /** @var list<string> Permissions the test user holds. */
     private array $granted = [];
+    /** @var list<string> Permissions the test user is explicitly denied. */
+    private array $denied = [];
     private bool $super = false;
     /** @var array<string, FlexObject&MockObject> */
     private array $objects = [];
@@ -49,10 +51,13 @@ class FlexApiControllerBatchTest extends TestCase
 
         $this->controller = $this->getMockBuilder(FlexApiController::class)
             ->setConstructorArgs([$grav, new Config([])])
-            ->onlyMethods(['isSuperAdmin', 'hasPermission', 'fireAdminEvent'])
+            ->onlyMethods(['isSuperAdmin', 'hasPermission', 'resolvePermission', 'fireAdminEvent'])
             ->getMock();
         $this->controller->method('isSuperAdmin')->willReturnCallback(fn () => $this->super);
         $this->controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true));
+        $this->controller->method('resolvePermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->denied, true)
+            ? false
+            : (in_array($permission, $this->granted, true) ? true : null));
     }
 
     protected function tearDown(): void
@@ -87,6 +92,26 @@ class FlexApiControllerBatchTest extends TestCase
         $result = $this->batch(['action' => 'delete', 'keys' => ['a']]);
 
         self::assertSame(1, $result['ok']);
+    }
+
+    #[Test]
+    public function an_explicit_deny_beats_the_legacy_generic_grant(): void
+    {
+        $this->granted = ['api.access', 'admin.flex-object.delete'];
+        $this->denied = ['flex.books.delete'];
+        $this->object('a')->expects($this->never())->method('delete');
+
+        try {
+            $this->batch(['action' => 'delete', 'keys' => ['a']]);
+            self::fail('The explicit deny was overridden by the legacy grant.');
+        } catch (ForbiddenException $e) {
+            self::assertStringContainsString('flex.books.delete', $e->getMessage());
+        }
+
+        // The same directory with the rule unset still honours the legacy grant.
+        $this->denied = [];
+        $this->object('b');
+        self::assertSame(1, $this->batch(['action' => 'delete', 'keys' => ['b']])['ok']);
     }
 
     #[Test]
@@ -128,6 +153,69 @@ class FlexApiControllerBatchTest extends TestCase
     }
 
     #[Test]
+    public function a_container_field_cannot_be_overwritten_with_a_scalar(): void
+    {
+        $this->super = true;
+        $object = $this->object('a');
+        $object->expects($this->once())->method('update')->with(['header' => ['author' => 'Le Guin']], []);
+
+        $result = $this->batch(['action' => 'update', 'keys' => ['a'], 'data' => ['header' => ['author' => 'Le Guin']]]);
+        self::assertSame(1, $result['ok']);
+
+        foreach (['corrupted', 7, null, true] as $scalar) {
+            try {
+                $this->batch(['action' => 'update', 'keys' => ['a'], 'data' => ['header' => $scalar]]);
+                self::fail('A scalar replaced the container.');
+            } catch (ApiException $e) {
+                self::assertSame(400, $e->getStatusCode());
+            }
+        }
+
+        // The scalar is dropped, the other fields of the request still apply.
+        $second = $this->object('b');
+        $second->expects($this->once())->method('update')->with(['title' => 'X'], []);
+        $this->batch(['action' => 'update', 'keys' => ['b'], 'data' => ['header' => 'corrupted', 'title' => 'X']]);
+    }
+
+    #[Test]
+    public function a_large_batch_names_only_the_list_and_the_action_for_invalidation(): void
+    {
+        $this->super = true;
+        $keys = [];
+        foreach (range(1, 40) as $i) {
+            $keys[] = 'k' . $i;
+            $this->object('k' . $i);
+        }
+
+        $response = $this->batchResponse(['action' => 'delete', 'keys' => $keys]);
+        self::assertSame('flex-objects:books:list, flex-objects:books:delete', $response->getHeaderLine('X-Invalidates'));
+        self::assertSame(40, json_decode((string) $response->getBody(), true)['data']['ok']);
+
+        // At the limit every key still gets its own tag.
+        $small = $this->batchResponse(['action' => 'delete', 'keys' => array_slice($keys, 0, 20)]);
+        self::assertCount(21, explode(', ', $small->getHeaderLine('X-Invalidates')));
+    }
+
+    #[Test]
+    public function the_key_cap_is_checked_before_the_list_is_mapped(): void
+    {
+        $this->super = true;
+
+        // Not even scalars: a list over the cap is refused as it is.
+        try {
+            $this->batch(['action' => 'delete', 'keys' => array_fill(0, 501, ['not' => 'scalar'])]);
+            self::fail('Expected a 400.');
+        } catch (ApiException $e) {
+            self::assertSame(400, $e->getStatusCode());
+            self::assertStringContainsString('at most 500', $e->getMessage());
+        }
+
+        // 600 copies of one key are over the cap too, although they de-duplicate to a single key.
+        $this->expectException(ApiException::class);
+        $this->batch(['action' => 'delete', 'keys' => array_fill(0, 600, 'a')]);
+    }
+
+    #[Test]
     public function an_update_with_no_blueprint_field_is_refused(): void
     {
         $this->super = true;
@@ -162,17 +250,41 @@ class FlexApiControllerBatchTest extends TestCase
     public function the_list_columns_can_be_chosen_from_blueprint_fields_only(): void
     {
         $columns = new ReflectionMethod($this->controller, 'requestedListColumns');
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read'];
+        $request = $this->request([]);
 
-        self::assertNull($columns->invoke($this->controller, $this->directory, []));
+        self::assertNull($columns->invoke($this->controller, $this->directory, [], $request));
         self::assertSame(
             ['year' => null, 'title' => ['link' => 'edit'], 'header.author' => null],
-            $columns->invoke($this->controller, $this->directory, ['fields' => 'year, title,bogus,storage_key,secret,header.author,year']),
+            $columns->invoke($this->controller, $this->directory, ['fields' => 'year, title,bogus,storage_key,secret,header.author,year'], $request),
         );
         // Nothing usable: the configured columns.
-        self::assertNull($columns->invoke($this->controller, $this->directory, ['fields' => 'bogus,secret']));
+        self::assertNull($columns->invoke($this->controller, $this->directory, ['fields' => 'bogus,secret'], $request));
 
         $accounts = $this->directory('user-accounts', []);
-        self::assertNull($columns->invoke($this->controller, $accounts, ['fields' => 'title']));
+        self::assertNull($columns->invoke($this->controller, $accounts, ['fields' => 'title'], $request));
+    }
+
+    #[Test]
+    public function columns_outside_the_list_columns_need_read(): void
+    {
+        $columns = new ReflectionMethod($this->controller, 'requestedListColumns');
+        $request = $this->request([]);
+
+        // `list` alone: only the configured columns, the rest is dropped without an error.
+        $this->granted = ['api.access', 'flex.books.list'];
+        self::assertSame(
+            ['title' => ['link' => 'edit']],
+            $columns->invoke($this->controller, $this->directory, ['fields' => 'year,title,header.author'], $request),
+        );
+        self::assertNull($columns->invoke($this->controller, $this->directory, ['fields' => 'year,header.author'], $request));
+
+        // With `read` the other data fields come too.
+        $this->granted[] = 'flex.books.read';
+        self::assertSame(
+            ['year' => null, 'title' => ['link' => 'edit']],
+            $columns->invoke($this->controller, $this->directory, ['fields' => 'year,title'], $request),
+        );
     }
 
     #[Test]
@@ -285,6 +397,7 @@ class FlexApiControllerBatchTest extends TestCase
         $directory->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => $config[$key] ?? $default);
         $directory->method('getLegacyAuthorizeRule')->willReturnCallback(static fn (string $scope, string $action) => $permissions !== [] ? "admin.flex-object.{$action}" : null);
         $directory->method('getObject')->willReturnCallback(fn (string $key) => $this->objects[$key] ?? null);
+        $directory->method('createObject')->willReturn($this->createMock(FlexObject::class));
 
         return $directory;
     }

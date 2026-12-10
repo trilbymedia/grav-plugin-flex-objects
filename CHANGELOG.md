@@ -10,17 +10,26 @@
     * List columns can be chosen per request with `fields=a,b,c`
     * `POST /flex-objects/{type}/batch` updates or deletes up to 500 objects in one request and reports every key on its own
     * Export as CSV, JSON or YAML of the current list view (search, filters, sort and selected keys applied)
-    * Draft media: files added while creating an object wait in a private draft owned by the uploader and move into the object's folder when it is saved
+    * Draft media: files added while creating an object wait in a private draft owned by the uploader and move into the object's folder when it is saved. An upload answers with the names the files were stored under in `meta.uploaded`, and a create that could not move some of them answers with `meta.media_failed` and keeps the draft
     * `GET /flex-objects/{type}/count`, used for live sidebar counts in Admin2
     * `bin/plugin flex-objects doctor` checks every directory for broken YAML, missing files and classes, unwritable storage, unknown list or search fields and directories no group may use; super admins see the same findings in Admin2
     * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
     * New `flex_batch_objects` MCP tool
+    * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
+    * Blueprint fields of a `data-options@` select now get their options and filter control in the directory metadata
+    * Sidebar entries of directories with a generated `flex.<type>` group respect the API key scope cap
+    * A large batch names only the list and the action in `X-Invalidates`, so proxies do not reject the response header
     * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
+    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, or fields `security@` hides, and `fields=` outside the list columns needs `read`. An invalid sort value uses the default order
+    * Exports leave out password and 2FA fields, account credentials and fields `security@` hides
+    * An explicit deny on `flex.<type>.<action>` is no longer overridden by the old `admin.flex-object.<action>` grant
+    * CSV exports also guard cells that start with a newline or spaces before a formula character
+    * Value filters on non-toggle fields no longer match empty values (a country `no` or `0` matched every empty field), and stored `true`/`false` strings work for toggles
     * A blueprint with broken YAML no longer stops every API request with an error; it is left out of the sidebar and permissions and reported by the doctor
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
 
