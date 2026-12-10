@@ -671,6 +671,8 @@ final class BuilderModel
         $type = (string) $model['type'];
         if ($new && !preg_match(self::NEW_TYPE_PATTERN, $type)) {
             $errors[] = ['code' => 'type', 'message' => 'The type must start with a letter and use 2 to 48 lower case letters, numbers and dashes.'];
+        } elseif ($new && in_array($type, self::RESERVED_TYPES, true)) {
+            $errors[] = ['code' => 'type', 'message' => "`{$type}` is a reserved name; choose another type."];
         }
 
         foreach (['title' => 200, 'description' => 1000, 'label' => 500] as $key => $max) {

@@ -657,6 +657,21 @@ YAML, $written);
     }
 
     #[Test]
+    public function preview_of_a_new_collection_with_a_reserved_type_reports_the_error_create_refuses_with(): void
+    {
+        foreach (BuilderModel::RESERVED_TYPES as $type) {
+            $preview = $this->builder->preview($type, self::json($this->newModel()), true);
+            $errors = array_values(array_filter($preview['doctor'], static fn (array $i): bool => ($i['level'] ?? null) === 'error'));
+            self::assertSame('type', $errors[0]['code'] ?? null, $type);
+            self::assertSame("`{$type}` is a reserved name; choose another type.", $errors[0]['message'], $type);
+
+            $e = $this->refusal(fn () => $this->builder->create(['type' => $type] + $this->newModel(), false));
+            self::assertSame('flex_builder_invalid', $e->getErrorCode());
+            self::assertSame($errors[0]['message'], $e->getExtra()['doctor'][0]['message']);
+        }
+    }
+
+    #[Test]
     public function the_palette_lists_types_targets_and_the_new_model(): void
     {
         $palette = $this->builder->palette();
