@@ -12,6 +12,7 @@ use Grav\Plugin\FlexObjects\Migration\MigrationState;
 use Grav\Plugin\FlexObjects\Migration\MigrationTargets;
 use Grav\Plugin\FlexObjects\Migration\StorageMigration;
 use Grav\Plugin\FlexObjects\Migration\StorageSwitch;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Symfony\Component\Console\Helper\ProgressBar;
 use Symfony\Component\Console\Input\InputArgument;
@@ -24,6 +25,8 @@ use Symfony\Component\Console\Input\InputOption;
  */
 class MigrateStorageCommand extends ConsoleCommand
 {
+    private const PENDING_STEPS = 'The database has pending schema steps. Run bin/plugin flex-objects db migrate first.';
+
     protected function configure(): void
     {
         $this
@@ -109,11 +112,20 @@ HELP);
             return 2;
         }
 
+        $dryRun = (bool)$input->getOption('dry-run');
         try {
+            $schema = [];
             if ($to === 'database' || MigrationTargets::isDatabase($directory->getConfig('data.storage'))) {
-                $this->checkDatabase($grav);
+                $schema = $dryRun ? $this->inspectDatabase($grav) : $this->checkDatabase($grav);
             }
             $targets = MigrationTargets::resolve($directory, $to, $input->getOption('path') !== null ? (string)$input->getOption('path') : null);
+            if ($dryRun) {
+                foreach ([$targets['source'], $targets['target']] as $storage) {
+                    if ($storage instanceof DatabaseStorage) {
+                        $storage->readOnly();
+                    }
+                }
+            }
             $migration = new StorageMigration($type, $targets['source'], $targets['target'], $state, [
                 'batch' => $batch,
                 'quick' => (bool)$input->getOption('quick'),
@@ -121,8 +133,8 @@ HELP);
                 'restart' => (bool)$input->getOption('restart'),
             ]);
 
-            if ($input->getOption('dry-run')) {
-                return $this->dryRun($migration, $type, $to);
+            if ($dryRun) {
+                return $this->dryRun($migration, $type, $to, $schema);
             }
 
             return $this->move($migration, $directory, $targets, $state, (bool)$input->getOption('switch'));
@@ -138,7 +150,10 @@ HELP);
         }
     }
 
-    private function checkDatabase(Grav $grav): void
+    /**
+     * @return list<string> Nothing: the schema is in place.
+     */
+    private function checkDatabase(Grav $grav): array
     {
         /** @var FlexDb $db */
         $db = $grav['flex_db'];
@@ -150,8 +165,40 @@ HELP);
         $db->ensureSchema();
         $status = $db->status();
         if (array_sum(array_map('count', $status['pending'])) > 0) {
-            throw new MigrationRefused(['The database has pending schema steps. Run bin/plugin flex-objects db migrate first.']);
+            throw new MigrationRefused([self::PENDING_STEPS]);
         }
+
+        return [];
+    }
+
+    /**
+     * What {@see checkDatabase()} would do, for a dry run, read without writing: no database file, table, schema step
+     * or state row is created.
+     *
+     * @return list<string> What a run would do to the schema first.
+     * @throws MigrationRefused When a run would be refused.
+     */
+    private function inspectDatabase(Grav $grav): array
+    {
+        /** @var FlexDb $db */
+        $db = $grav['flex_db'];
+        $error = $db->configError() ?? $db->driverError();
+        if ($error !== null) {
+            throw new MigrationRefused([$error]);
+        }
+        $state = $db->inspect();
+        if ($state['ready']) {
+            return [];
+        }
+        if (!$state['would_apply']) {
+            throw new MigrationRefused([self::PENDING_STEPS]);
+        }
+        if (!$state['exists']) {
+            return ["The database {$db->target()} does not exist yet: a run creates it and its tables first (auto_migrate: {$db->policy()})."];
+        }
+        $steps = $state['pending'] !== null ? sprintf('%d pending schema step(s)', $state['pending']) : 'every schema step';
+
+        return ["A run applies {$steps} to {$db->target()} first (auto_migrate: {$db->policy()})."];
     }
 
     /**
@@ -168,12 +215,18 @@ HELP);
         return 2;
     }
 
-    private function dryRun(StorageMigration $migration, string $type, string $to): int
+    /**
+     * @param list<string> $schema What a run would do to the database schema first.
+     */
+    private function dryRun(StorageMigration $migration, string $type, string $to, array $schema = []): int
     {
         $io = $this->getIO();
         $plan = $migration->plan();
 
         $io->title("Dry run: move '{$type}' to {$to}");
+        foreach ($schema as $note) {
+            $io->note($note);
+        }
         $io->definitionList(
             ['From' => $plan['source']],
             ['To' => $plan['target']],

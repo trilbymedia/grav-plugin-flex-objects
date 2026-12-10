@@ -398,6 +398,73 @@ final class FlexDb
     }
 
     /**
+     * The state of the database as a run would find it, read without writing anything: no SQLite file or folder is
+     * created, no tracking table, no schema step and no state row. `exists`: the SQLite file is there (always true for
+     * a server database). `pending`: schema steps not applied yet, or null when all of them are (a database that does
+     * not exist yet, or has no tracking table). `ready`: the plugin's tables are there with nothing pending.
+     * `would_apply`: whether the `auto_migrate` policy lets a run apply the pending steps itself.
+     *
+     * @return array{exists: bool, pending: ?int, ready: bool, would_apply: bool}
+     */
+    public function inspect(): array
+    {
+        $wouldApply = SchemaGuard::allows($this->policy(), $this->engine());
+        if (!$this->sqliteFileExists()) {
+            return ['exists' => false, 'pending' => null, 'ready' => false, 'would_apply' => $wouldApply];
+        }
+
+        $migrator = $this->migrator();
+        $pdo = $this->connection()->pdo();
+        $dialect = $this->connection()->dialect();
+        if (!$dialect->tableExists($pdo, $this->tables()->migrations)) {
+            return ['exists' => true, 'pending' => null, 'ready' => false, 'would_apply' => $wouldApply];
+        }
+
+        $applied = $migrator->appliedSteps();
+        $pending = 0;
+        foreach ($migrator->migrations() as $name => $migration) {
+            foreach (array_keys($migration->steps($dialect)) as $step) {
+                $pending += isset($applied[$name . ':' . $step]) ? 0 : 1;
+            }
+        }
+
+        return ['exists' => true, 'pending' => $pending, 'ready' => $pending === 0 && $this->tablesExist(), 'would_apply' => $wouldApply];
+    }
+
+    /**
+     * Whether the plugin's own tables are all there, read without writing. False, without connecting, for a SQLite
+     * file that does not exist.
+     */
+    public function tablesExist(): bool
+    {
+        if (!$this->sqliteFileExists()) {
+            return false;
+        }
+        $pdo = $this->connection()->pdo();
+        $dialect = $this->connection()->dialect();
+        foreach (self::TABLE_SUFFIXES as $suffix) {
+            if (!$dialect->tableExists($pdo, $this->table($suffix))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * False only for a SQLite database whose file is not there yet: opening it would create it.
+     */
+    private function sqliteFileExists(): bool
+    {
+        if ($this->connection !== null || $this->engine() !== 'sqlite' || $this->namedConnection() !== null) {
+            return true;
+        }
+        $path = (string)$this->config['sqlite']['path'];
+
+        return $path === ':memory:' || is_file($path);
+    }
+
+    /**
      * The state of the database for `db status`.
      *
      * @return array{engine: string, target: string, prefix: string, policy: string, applied_steps: int, pending: array<string, list<string>>, tables: array<string, bool>}

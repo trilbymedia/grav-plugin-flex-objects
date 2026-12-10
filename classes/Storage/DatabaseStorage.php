@@ -68,6 +68,8 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     private float $reindexSeconds;
     private int $reindexBatch;
     private bool $ready = false;
+    /** Reads only: no schema step, no reindex and no backfill ({@see readOnly()}). */
+    private bool $readOnly = false;
     private ?string $queryRefusal = null;
     private int $queryCalls = 0;
     private int $existingKeysCalls = 0;
@@ -306,6 +308,10 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     public function getExistingKeys(): array
     {
         $this->existingKeysCalls++;
+        if ($this->readOnly && !$this->db()->tablesExist()) {
+            // Tables that are not there yet hold no objects.
+            return [];
+        }
         $c = $this->conn();
         $fields = $this->getIndexFields();
         $list = [];
@@ -708,9 +714,26 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         return $this->prepare(true);
     }
 
+    /**
+     * From now on this storage only reads, for a dry run: it applies no schema step, does not bring the stored values
+     * in step with the blueprint and backfills nothing. Without the plugin's tables it has no keys, and anything else
+     * refuses with the message a missing schema gives.
+     */
+    public function readOnly(): void
+    {
+        $this->readOnly = true;
+    }
+
     private function prepare(bool $backfill): Connection
     {
         $db = $this->db();
+        if ($this->readOnly) {
+            if (!$db->tablesExist()) {
+                throw new FlexDbException(sprintf('Flex: the flex-objects database tables are not installed (flex type "%s")', $this->type));
+            }
+
+            return $db->connection();
+        }
         if (!$this->ready) {
             try {
                 $db->assertReady();
