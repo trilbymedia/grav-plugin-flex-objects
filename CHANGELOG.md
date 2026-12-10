@@ -4,11 +4,18 @@
 1. [](#bugfix)
     * The list API only sorts and filters on fields the directory's blueprint declares that hold no other fields (not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`), and never on password fields, account credentials or fields the blueprint hides from the caller. A sort or filter on any other name is ignored, and a caller who may list but not read is held to the list columns
     * Export, list columns and lists without `admin.list.fields` leave out password fields, account credentials and fields the blueprint hides from the caller, including those inside list fields, and only callers who may read get more than the object keys from a list without columns
-    * A stored value that holds other values only matches a filter when it is a list of plain values such as tags, and sorts as empty. Filtering on a field that stores several values no longer raises a PHP warning
+    * A stored value that holds other values sorts as empty, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys. Filtering on a field that stores several values no longer raises a PHP warning
     * Detail rows under a parent row (`admin.list.detail`) keep filtering by their foreign key with an exact match, also for callers who may only list, when the relation comes from an enabled directory the caller may list
     * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own
-    * A blueprint that can not be initialised limits filters and sorting to the list columns, returns only plain list column values and refuses the export
+    * A blueprint whose fields can not be read returns only the object keys and refuses the export
     * Credential names such as `Password` or `Twofa_Secret` are recognised whatever their letter case
+    * Search only looks at the search fields the caller may read, and at the list columns for a caller who may only list
+    * Export and list columns also leave out password fields and fields the blueprint hides from the caller when they sit in a section, fieldset or element of a list field or in an `array: true` field, and inside list entries stored under a key with a dot in it
+    * A field the blueprint hides from the caller is checked against the account behind an API key, and stays hidden for a key whose scopes do not include the permission the field asks for
+    * The directory's default order is only used when the caller may read the field it sorts by
+    * Sorting by a field orders text naturally and ignores letter case, puts empty values first (last when descending) and keeps the same order across pages
+    * Fields that `flex-ignore@` leaves out of saving, list columns the blueprint does not declare and detail relation keys can be filtered and sorted again
+    * A filter on a field that holds a date object no longer fails
 
 # v1.4.22
 ## 12/08/2026

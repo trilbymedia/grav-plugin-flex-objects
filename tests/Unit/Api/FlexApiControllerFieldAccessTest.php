@@ -45,6 +45,11 @@ class FlexApiControllerFieldAccessTest extends TestCase
     private array $sorted = [];
     /** @var array<string, FlexDirectory> */
     private array $others = [];
+    /** @var list<string> Actions the caller's account passes (`security@`). */
+    private array $passes = [];
+    /** @var list<array{0: string, 1: mixed}> Search calls: the text and the properties. */
+    private array $searched = [];
+    private bool $blueprintFails = false;
 
     protected function setUp(): void
     {
@@ -71,7 +76,8 @@ class FlexApiControllerFieldAccessTest extends TestCase
         $this->directory = $this->createMock(FlexDirectory::class);
         $this->directory->method('getFlexType')->willReturnCallback(fn () => $this->type);
         $this->directory->method('isEnabled')->willReturn(true);
-        $this->directory->method('getBlueprint')->willReturn($blueprint);
+        $this->directory->method('getBlueprint')->willReturnCallback(fn () => $this->blueprintFails ? throw new \RuntimeException('Blueprint file is missing') : $blueprint);
+        $this->directory->method('getSearchProperties')->willReturnCallback(fn () => $this->config['data.search.fields'] ?? []);
         $this->directory->method('createObject')->willReturn($this->createMock(FlexObject::class));
         $this->directory->method('getConfig')->willReturnCallback(fn (?string $key = null, $default = null) => $this->config[$key] ?? $default);
         $this->directory->method('getCollection')->willReturnCallback(fn () => $this->collection($this->objects()));
@@ -84,9 +90,11 @@ class FlexApiControllerFieldAccessTest extends TestCase
 
         $this->controller = $this->getMockBuilder(FlexApiController::class)
             ->setConstructorArgs([$grav, new Config([])])
-            ->onlyMethods(['isSuperAdmin', 'translateLabel'])
+            ->onlyMethods(['isSuperAdmin', 'translateLabel', 'hasPermission'])
             ->getMock();
         $this->controller->method('isSuperAdmin')->willReturn(true);
+        // Like the real one, no shortcut for a super admin: the account has to hold the permission.
+        $this->controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->passes, true));
         $this->controller->method('translateLabel')->willReturnArgument(0);
 
         $this->rows = [
@@ -121,12 +129,16 @@ class FlexApiControllerFieldAccessTest extends TestCase
     }
 
     #[Test]
-    public function a_stored_map_never_matches_but_a_list_of_values_does(): void
+    public function a_stored_map_matches_on_its_readable_values_and_a_list_of_values_does_too(): void
     {
-        // `meta` stores a map with a credential inside on a1: no match, whatever it holds.
+        // `meta` stores a map with a credential inside on a1: the credential never matches, its other values do.
         $this->form['meta'] = ['type' => 'text'];
-        self::assertSame([], $this->keys(['filters' => ['meta' => 'prod']]));
+        self::assertSame([], $this->keys(['filters' => ['meta' => 'META-PW']]));
+        self::assertSame(['a1'], $this->keys(['filters' => ['meta' => 'prod']]));
         self::assertSame(['b2'], $this->keys(['filters' => ['meta' => 'plain']]));
+        // A map that holds another array never matches.
+        $this->rows[0]['meta'] = ['env' => 'prod', 'deep' => ['x' => 1]];
+        self::assertSame([], $this->keys(['filters' => ['meta' => 'prod']]));
 
         $this->form['tags'] = ['type' => 'selectize'];
         $this->rows[0]['tags'] = ['red', 'blue'];
@@ -242,27 +254,165 @@ class FlexApiControllerFieldAccessTest extends TestCase
     }
 
     #[Test]
-    public function a_blueprint_that_can_not_be_initialised_fails_closed(): void
+    public function a_blueprint_whose_fields_can_not_be_read_returns_the_key_alone(): void
     {
-        $this->initFails = true;
+        $this->blueprintFails = true;
         $this->config['admin.list.fields'] = ['title' => null, 'connections' => null];
 
         self::assertSame([
-            ['key' => 'a1', 'title' => 'Alpha', 'connections' => null],
-            ['key' => 'b2', 'title' => 'Beta', 'connections' => null],
+            ['key' => 'a1', 'title' => null, 'connections' => null],
+            ['key' => 'b2', 'title' => null, 'connections' => null],
         ], $this->index([]));
-        self::assertSame(['b2'], $this->keys(['filters' => ['title' => 'Beta']]));
-        self::assertSame(['a1', 'b2'], $this->keys(['filters' => ['year' => '1999']]));
+        self::assertSame(['a1', 'b2'], $this->keys(['filters' => ['title' => 'Beta']]));
+        self::assertSame(['b2'], $this->keys(['filters' => ['key' => 'b2']]));
 
         $this->config['admin.list.fields'] = [];
         self::assertSame([['key' => 'a1'], ['key' => 'b2']], $this->index([]));
 
         try {
             $this->controller->export($this->request([]));
-            self::fail('The export went ahead without an initialised blueprint.');
+            self::fail('The export went ahead without the blueprint.');
         } catch (\Grav\Plugin\Api\Exceptions\ApiException $e) {
             self::assertSame(500, $e->getStatusCode());
         }
+    }
+
+    #[Test]
+    public function a_failing_data_options_call_does_not_change_the_list(): void
+    {
+        // The list reads the fields as declared; nothing is initialised, so a broken callback can't get in the way.
+        $this->initFails = true;
+
+        self::assertSame(['b2'], $this->keys(['filters' => ['title' => 'Beta']]));
+        self::assertSame(['a1', 'b2'], $this->keys(['filters' => ['pin' => '1111']]));
+    }
+
+    #[Test]
+    public function search_reads_only_the_search_fields_the_caller_may_read(): void
+    {
+        $this->config['data.search.fields'] = ['title', 'pin', 'internal', 'cost_center', 'year', 'header.reset', 'key'];
+
+        $this->searched = [];
+        $this->index(['search' => 'CC-A']);
+        self::assertSame([['CC-A', ['title', 'year', 'key']]], $this->searched);
+
+        // A list-only caller searches the list columns (and the key) alone.
+        $this->searched = [];
+        $this->index(['search' => 'CC-A'], ['flex.books.list']);
+        self::assertSame([['CC-A', ['title', 'key']]], $this->searched);
+
+        // With no search field left there is no search at all, rather than one that matches nothing.
+        $this->config['data.search.fields'] = ['pin', 'cost_center', 'year'];
+        $this->searched = [];
+        self::assertSame(['a1', 'b2'], array_column($this->index(['search' => 'CC-A'], ['flex.books.list']), 'key'));
+        self::assertSame([], $this->searched);
+    }
+
+    #[Test]
+    public function a_default_order_on_a_blocked_field_is_not_applied(): void
+    {
+        foreach (['pin', 'cost_center', 'connections.0.api_key', 'hashed_password'] as $field) {
+            $this->config['admin.list.options'] = ['order' => ['by' => $field, 'dir' => 'asc']];
+            $this->sorted = [];
+            $this->index([]);
+            $this->index(['order' => 'desc'], ['flex.books.list']);
+            self::assertSame([], $this->sorted, $field);
+        }
+
+        // The directory's own order is the author's: a field that is not a list column still sorts a list-only caller.
+        $this->config['admin.list.options'] = ['order' => ['by' => 'year', 'dir' => 'desc']];
+        $this->sorted = [];
+        $this->index([], ['flex.books.list']);
+        self::assertSame([['year' => 'desc']], $this->sorted);
+    }
+
+    #[Test]
+    public function a_value_sort_is_natural_and_total_so_pages_never_overlap(): void
+    {
+        $this->rows = [
+            ['key' => 'a', 'title' => 'alpha'], ['key' => 'b', 'title' => 'Beta'],
+            ['key' => 'c', 'title' => 'Item 2'], ['key' => 'd', 'title' => 'Item 10'],
+        ];
+        self::assertSame(['a', 'b', 'c', 'd'], $this->keys(['sort' => 'title']));
+        self::assertSame(['d', 'c', 'b', 'a'], $this->keys(['sort' => 'title', 'order' => 'desc']));
+
+        // Mixed values: nulls (arrays and objects that are not strings among them) first, numbers, then strings in
+        // natural order; equal values by key. Descending is the exact reverse, keys still ascending among equals.
+        $this->form['score'] = ['type' => 'text'];
+        $this->rows = [
+            ['key' => 'k1', 'score' => -5], ['key' => 'k2', 'score' => null], ['key' => 'k3', 'score' => 10],
+            ['key' => 'k4', 'score' => '2a'], ['key' => 'k5', 'score' => '9'], ['key' => 'k6', 'score' => ['x' => 1]],
+            ['key' => 'k7', 'score' => new \DateTimeImmutable('2026-01-01')], ['key' => 'k8', 'score' => 10],
+            ['key' => 'k9', 'score' => true],
+        ];
+        self::assertSame(['k2', 'k6', 'k7', 'k1', 'k9', 'k3', 'k8', 'k4', 'k5'], $this->keys(['sort' => 'score']));
+        self::assertSame(['k5', 'k4', 'k3', 'k8', 'k9', 'k1', 'k2', 'k6', 'k7'], $this->keys(['sort' => 'score', 'order' => 'desc']));
+        // Pages of two cover every row once.
+        $pages = [];
+        foreach ([1, 2, 3, 4, 5] as $page) {
+            $pages = array_merge($pages, array_column($this->index(['sort' => 'score', 'page' => $page, 'per_page' => 2]), 'key'));
+        }
+        self::assertSame(['k2', 'k6', 'k7', 'k1', 'k9', 'k3', 'k8', 'k4', 'k5'], $pages);
+
+        // A filter on an object that is not a string just does not match.
+        self::assertSame([], $this->keys(['filters' => ['score' => '2026-01-01']]));
+    }
+
+    #[Test]
+    public function a_scoped_key_only_reads_a_guarded_field_when_its_scopes_carry_the_rule(): void
+    {
+        // The account behind the key passes `admin.secret`, which guards `cost_center`.
+        $this->passes = ['admin.secret'];
+        $this->config['admin.list.fields'] = ['title' => null, 'cost_center' => null];
+
+        self::assertSame('CC-A', $this->index([])[0]['cost_center']);
+        self::assertNull($this->index([], ['api.access', 'flex.books'])[0]['cost_center']);
+        self::assertSame('CC-A', $this->index([], ['api.access', 'flex.books', 'admin.secret'])[0]['cost_center']);
+        self::assertSame('CC-A', $this->index([], ['*'])[0]['cost_center']);
+
+        // An account that fails the rule never reads it, whatever the key carries.
+        $this->passes = [];
+        self::assertNull($this->index([], ['*'])[0]['cost_center']);
+    }
+
+    #[Test]
+    public function a_field_left_out_of_saving_is_still_read(): void
+    {
+        $this->config['admin.list.fields'] = ['title' => null, 'skipped' => null];
+        $this->rows[0]['skipped'] = 'yes';
+        $this->rows[1]['skipped'] = 'no';
+
+        self::assertSame('yes', $this->index([])[0]['skipped']);
+        self::assertSame(['b2'], $this->keys(['filters' => ['skipped' => 'no']]));
+        self::assertSame(['b2', 'a1'], $this->keys(['sort' => 'skipped']));
+    }
+
+    #[Test]
+    public function checkboxes_match_on_their_values_whatever_the_keys(): void
+    {
+        $this->form['features'] = ['type' => 'checkboxes'];
+        $this->rows[0]['features'] = ['wifi' => 'wifi', 'pool' => 'pool'];
+        $this->rows[1]['features'] = [1 => 'parking'];
+
+        self::assertSame(['a1'], $this->keys(['filters' => ['features' => 'wifi']]));
+        self::assertSame(['b2'], $this->keys(['filters' => ['features' => 'parking']]));
+        self::assertSame([], $this->keys(['filters' => ['features' => 'pool-key']]));
+
+        // A credential kept inside such an array is no way to match it.
+        $this->form['meta'] = ['type' => 'text'];
+        self::assertSame([], $this->keys(['filters' => ['meta' => 'META-PW']]));
+        self::assertSame(['a1'], $this->keys(['filters' => ['meta' => 'prod']]));
+    }
+
+    #[Test]
+    public function a_list_column_the_blueprint_does_not_declare_can_be_filtered_and_sorted(): void
+    {
+        $this->config['admin.list.fields'] = ['title' => null, 'legacy_code' => null];
+        $this->rows[0]['legacy_code'] = 'Z';
+        $this->rows[1]['legacy_code'] = 'A';
+
+        self::assertSame(['b2'], array_column($this->index(['filters' => ['legacy_code' => 'A']], ['flex.books.list']), 'key'));
+        self::assertSame(['b2', 'a1'], array_column($this->index(['sort' => 'legacy_code'], ['flex.books.list']), 'key'));
     }
 
     #[Test]
@@ -383,6 +533,11 @@ class FlexApiControllerFieldAccessTest extends TestCase
         });
         $collection->method('sort')->willReturnCallback(function (array $order) use ($collection) {
             $this->sorted[] = $order;
+
+            return $collection;
+        });
+        $collection->method('search')->willReturnCallback(function (string $search, $properties = null) use ($collection) {
+            $this->searched[] = [$search, $properties];
 
             return $collection;
         });
