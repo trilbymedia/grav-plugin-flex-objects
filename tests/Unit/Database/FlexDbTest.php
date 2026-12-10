@@ -33,6 +33,41 @@ class FlexDbTest extends TestCase
     }
 
     #[Test]
+    public function a_failed_connection_prints_no_credential_and_keeps_no_original_error(): void
+    {
+        $fail = static fn (string $message): \Closure => static fn (): never => throw new \RuntimeException($message);
+
+        // A password YAML reads as a number.
+        $db = new FlexDb(['type' => 'mysql', 'connection' => 'shop', 'mysql' => ['username' => 'flexuser', 'password' => 12345678]], null, ['mysql'],
+            $fail("SQLSTATE[HY000] [1045] Access denied for user 'flexuser'@'10.0.0.5' (using password 12345678)"));
+        $error = $this->connectError($db);
+        self::assertStringNotContainsString('12345678', $error->getMessage());
+        self::assertStringNotContainsString('flexuser', $error->getMessage());
+        self::assertNull($error->getPrevious(), 'The original error, with its message as it was, is not attached');
+
+        // The credentials of a named connection live in the Database plugin's config.
+        $db = new FlexDb(['type' => 'pgsql', 'connection' => 'shop'], null, ['pgsql'],
+            $fail('could not connect: Tr0ub4dor rejected; FATAL: password authentication failed for user "someone"; dsn pgsql:host=db;user=shopkeeper;password=other'),
+            ['user' => 'shopkeeper', 'password' => 'Tr0ub4dor']);
+        $message = $this->connectError($db)->getMessage();
+        foreach (['Tr0ub4dor', 'shopkeeper', 'someone', 'other'] as $secret) {
+            self::assertStringNotContainsString($secret, $message);
+        }
+        self::assertStringContainsString('for user "***"', $message);
+        self::assertStringContainsString('user=***;password=***', $message);
+    }
+
+    private function connectError(FlexDb $db): FlexDbException
+    {
+        try {
+            $db->connection();
+        } catch (FlexDbException $e) {
+            return $e;
+        }
+        self::fail('The connection was meant to fail');
+    }
+
+    #[Test]
     public function defaults_match_the_plugin_config(): void
     {
         $db = new FlexDb();

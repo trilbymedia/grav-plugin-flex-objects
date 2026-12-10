@@ -59,6 +59,8 @@ final class FlexDb
     /** @var list<string>|null */
     private ?array $drivers;
     private ?\Closure $named;
+    /** @var array<string, mixed> */
+    private array $namedSettings;
 
     private ?Connection $connection = null;
     private ?KitOptions $options = null;
@@ -72,9 +74,11 @@ final class FlexDb
      * @param array<string, mixed> $config the `database` block; stream paths must already be resolved
      * @param list<string>|null $drivers PDO drivers installed, for tests; null asks PDO
      * @param (\Closure(string $name, string $engine): \PDO)|null $named opens a grav-plugin-database named connection, for tests; null asks that plugin
+     * @param array<string, mixed> $namedSettings that named connection's settings, so its user name and password never reach an error message
      */
-    public function __construct(array $config = [], ?string $migrationsPath = null, ?array $drivers = null, ?\Closure $named = null)
+    public function __construct(array $config = [], ?string $migrationsPath = null, ?array $drivers = null, ?\Closure $named = null, array $namedSettings = [])
     {
+        $this->namedSettings = $namedSettings;
         $this->config = self::merge(self::DEFAULTS, $config);
         $this->migrationsPath = rtrim($migrationsPath ?? \dirname(__DIR__, 2) . '/migrations', '/');
         $this->drivers = $drivers;
@@ -91,7 +95,10 @@ final class FlexDb
         $path = (string)($config['sqlite']['path'] ?? self::DEFAULTS['sqlite']['path']);
         $config['sqlite']['path'] = self::resolvePath($path, $grav['locator'] ?? null);
 
-        return new self($config);
+        $name = $config['connection'] ?? null;
+        $named = \is_string($name) && $name !== '' ? $grav['config']->get('plugins.database.connections.' . $name) : null;
+
+        return new self($config, null, null, null, \is_array($named) ? $named : []);
     }
 
     /**
@@ -298,10 +305,9 @@ final class FlexDb
             throw $e;
         } catch (\Throwable $e) {
             // PDO puts the DSN, and with it sometimes the user name, into its messages; print only what we know is safe.
+            // The original exception is not attached: whatever walks the chain would print its message as it is.
             throw new FlexDbException(
-                sprintf('Flex: could not connect to the %s database at %s: %s', $this->engine(), $this->target(), self::scrub($e->getMessage(), $this->config)),
-                0,
-                $e
+                sprintf('Flex: could not connect to the %s database at %s: %s', $this->engine(), $this->target(), self::scrub($e->getMessage(), $this->secrets()))
             );
         }
     }
@@ -467,21 +473,49 @@ final class FlexDb
     }
 
     /**
-     * Remove every configured secret and user name from an error message.
+     * Every configured password and user name, of this plugin's settings and of the named connection when one is
+     * used: a YAML number counts too.
      *
-     * @param array<string, mixed> $config
+     * @return list<string>
      */
-    private static function scrub(string $message, array $config): string
+    private function secrets(): array
     {
-        foreach (['mysql', 'pgsql'] as $engine) {
-            foreach (['password', 'username'] as $key) {
-                $secret = $config[$engine][$key] ?? '';
-                if (\is_string($secret) && $secret !== '') {
-                    $message = str_replace($secret, '***', $message);
+        $sets = [$this->config['mysql'] ?? null, $this->config['pgsql'] ?? null];
+        if ($this->namedConnection() !== null) {
+            $sets[] = $this->namedSettings;
+        }
+
+        $secrets = [];
+        foreach ($sets as $set) {
+            foreach (\is_array($set) ? ['password', 'username', 'user'] : [] as $key) {
+                $secret = $set[$key] ?? null;
+                if (\is_scalar($secret) && !\is_bool($secret) && (string)$secret !== '') {
+                    $secrets[] = (string)$secret;
                 }
             }
         }
+        // The longest first, so a user name inside a password leaves nothing of it behind.
+        usort($secrets, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
 
-        return $message;
+        return array_values(array_unique($secrets));
+    }
+
+    /**
+     * Remove the given secrets from an error message, and the user names and passwords drivers write into theirs
+     * (`user 'x'@'host'`, `user "x"`, `password=x` and `user=x` of a DSN).
+     *
+     * @param list<string> $secrets
+     */
+    private static function scrub(string $message, array $secrets): string
+    {
+        foreach ($secrets as $secret) {
+            $message = str_replace($secret, '***', $message);
+        }
+
+        return (string)preg_replace(
+            ["/(user\\s+)'[^']*'@/i", '/(user\\s+)"[^"]*"/i', '/\\b((?:password|pwd|user|username)\\s*=\\s*)[^;\\s]+/i'],
+            ["\$1'***'@", '$1"***"', '$1***'],
+            $message
+        );
     }
 }

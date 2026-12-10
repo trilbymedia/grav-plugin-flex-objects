@@ -72,6 +72,21 @@ class NoDatabaseDirectoryTest extends TestCase
     }
 
     #[Test]
+    public function the_settings_of_a_named_connection_come_along_to_keep_its_credentials_out_of_errors(): void
+    {
+        $config = new Config(['plugins' => [
+            'flex-objects' => ['database' => ['type' => 'mysql', 'connection' => 'shop']],
+            'database' => ['connections' => ['shop' => ['username' => 'shopkeeper', 'password' => 'Tr0ub4dor'], 'other' => ['password' => 'x']]],
+        ]]);
+        $grav = $this->createMock(Grav::class);
+        $grav->method('offsetGet')->willReturnCallback(static fn ($id) => $id === 'config' ? $config : null);
+
+        $db = FlexDb::fromGrav($grav);
+
+        self::assertSame(['username' => 'shopkeeper', 'password' => 'Tr0ub4dor'], (new \ReflectionProperty($db, 'namedSettings'))->getValue($db));
+    }
+
+    #[Test]
     public function the_sqlite_stream_path_resolves_against_user_data(): void
     {
         $config = new Config(['plugins' => ['flex-objects' => ['database' => ['sqlite' => ['path' => 'user-data://flex-objects/flex.sqlite']]]]]);
