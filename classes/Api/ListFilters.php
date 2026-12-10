@@ -214,9 +214,12 @@ final class ListFilters
     }
 
     /**
+     * A value as a point in time for a range bound: a number as it is, anything else through `strtotime()`, null when
+     * that fails. Database storage keeps this form of each value (`QueryValues`), so both paths convert the same way.
+     *
      * @param mixed $value
      */
-    private static function toTime($value): ?float
+    public static function toTime($value): ?float
     {
         if (is_numeric($value)) {
             return (float) $value;
@@ -254,9 +257,11 @@ final class ListFilters
      * An array of plain values: what a multi-value field (tags, a multiple select, checkboxes keyed by their option)
      * stores. Only its values count, whatever its keys.
      *
+     * Database storage keeps the values of such an array as items (`QueryValues`), so both paths use this one rule.
+     *
      * @param array<array-key, mixed> $value
      */
-    private static function isValueList(array $value): bool
+    public static function isValueList(array $value): bool
     {
         foreach ($value as $item) {
             if ($item !== null && !is_scalar($item)) {
