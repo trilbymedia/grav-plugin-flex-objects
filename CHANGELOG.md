@@ -42,6 +42,10 @@
     * Restoring brings a batch back parents first through the normal save, puts the media back and re-links the cleared references that are still empty. It needs `create` on every type it restores (403 `flex_trash_forbidden`), refuses to write over a live object (409 `flex_trash_conflict`) or to bring back an entry alone while the object it cascades from is gone (409 `flex_trash_dangling`), and reports re-links it skipped (`changed`, `missing`, `forbidden`) and relations that point at objects that are gone
     * Deletes to the trash answer with the entry that restores them (`X-Flex-Trash-Entry`, and `trash` per key in a batch delete); `?permanent=1` (or `permanent: true` in a batch delete) skips the trash. Directory metadata has `trash: { enabled, days, count }` and the directories overview lists `trash` in `meta.features`
     * Trash retention: batches are purged once their newest entry is older than its directory's days, on trash lists and writes (at most once an hour per type) and daily by the `flex-objects-trash` scheduler job. `bin/plugin flex-objects trash <list|restore|purge> <type> [id] [--scope=entry] [--all]` does the same as the API from the command line
+    * `meta.features` of the directories overview lists what the server supports: `relations`, `trash`, `builder` (for callers who may use it) and `database`. The trash list's `meta.trash` carries the entry `count`
+    * New `flex_list_trash` and `flex_restore_trash` MCP tools; `flex_delete_object` and `flex_get_directory` say how the trash works. Purging the trash and the builder stay out of the tools
+    * The doctor checks database storage: a storage type that isn't registered, a missing PDO driver, a connection that fails (never printing credentials), an invalid table prefix, schema steps the `auto_migrate` policy won't apply, a flex type over 64 characters, and accounts, groups, pages or an own index class on database storage. It warns while query values are being rebuilt and about `data.ordering` on a field that isn't an index field, and notes a custom object class
+    * The doctor reports `trash` on accounts, groups and pages, a migration lock that is still in place (with the `--unlock` hint after an hour), the data a finished move left behind, what the trash holds, and file directories above 5,000 objects
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
@@ -54,6 +58,7 @@
     * Changing a relation field needs `list` on the directory it points at, and a key that doesn't exist there is a validation error naming the field
     * The user groups metadata offers the `members` relation from accounts, so a group's page can list its members
     * README: a "Relations" section built around books and authors
+    * README: sections for database storage, moving data, the trash and building a collection in Admin2
     * Needs Grav 2.2.43 or later and PHP 8.3 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
     * Object counts of database storage directories (overview, sidebar badge, `/count`) come from one query instead of the directory index
     * A directory's default list order on a data field sorts by value (empty values first, then numbers, then text in natural order, ties by key), like `sort=` on that field

@@ -148,7 +148,7 @@ $ bin/plugin flex-objects doctor
 $ bin/plugin flex-objects doctor books
 ```
 
-The doctor loads each configured directory and reports YAML errors, missing blueprint files, storage classes that don't exist, storage folders that aren't writable, list and search fields that aren't in the form, and directories no group has been given access to. For relations it also checks that `to` names an enabled directory, that no two relations claim the same reverse name, that no relation sits inside a list, that accounts are never deleted by a cascade, that a required field isn't cleared by `nullify`, that index fields can be indexed, delete loops between directories, and keys that point at objects that no longer exist. It exits with status 1 when it finds an error. Super admins see the same findings in Admin2.
+The doctor loads each configured directory and reports YAML errors, missing blueprint files, storage classes that don't exist, storage folders that aren't writable, list and search fields that aren't in the form, and directories no group has been given access to. For relations it also checks that `to` names an enabled directory, that no two relations claim the same reverse name, that no relation sits inside a list, that accounts are never deleted by a cascade, that a required field isn't cleared by `nullify`, that index fields can be indexed, delete loops between directories, and keys that point at objects that no longer exist. For database storage it checks the settings, the PDO driver, the connection (without printing credentials), the table prefix, pending schema steps, the length of the type, and whether the directory may use database storage at all; it warns while query values are being rebuilt and about `data.ordering` on a field that isn't an index field. It also reports `trash` on accounts, groups and pages, a migration lock that is still in place, the data a finished move left behind, what the trash holds, and file directories above 5,000 objects. It exits with status 1 when it finds an error. Super admins see the same findings in Admin2.
 
 ## Relations
 
@@ -243,7 +243,7 @@ All routes are under `/api/v1` and follow the directory's permissions.
 
 | Route | Purpose |
 |---|---|
-| `GET /flex-objects` | Directories the caller can list, with object count, last update, permissions (`can`) and export formats. |
+| `GET /flex-objects` | Directories the caller can list, with object count, last update, permissions (`can`) and export formats. `meta.features` lists what the server supports: `relations`, `trash`, `builder` (for callers who may use it) and `database`. |
 | `GET /flex-objects/{type}/metadata` | List columns, field types and filter types, search fields, permissions and export settings. |
 | `GET /flex-objects/{type}` | Objects, with `page`, `per_page`, `search`, `sort`, `order`, `filters`, `keys` and `include`. |
 | `GET /flex-objects/{type}/{key}` | One object. Add `include=author,genres` to get the related objects along. |
@@ -251,11 +251,72 @@ All routes are under `/api/v1` and follow the directory's permissions.
 | `GET /flex-objects/{type}/{key}/references` | What deleting the object would change: whether it is blocked, and per relation what would be cleared or deleted, with counts. |
 | `POST /flex-objects/{type}/batch` | `{"action": "update" or "delete", "keys": [...], "data": {...}}` for up to 500 objects. Every key is reported on its own. |
 | `GET /flex-objects/{type}/export` | The current view as `format=csv`, `json` or `yaml`, with the same `search`, `sort`, `filters` and optional `keys` as the list. |
+| `GET`, `POST`, `DELETE /flex-objects/{type}/trash...` | The trash of a directory: list, show, restore, purge and empty (see Trash). |
+| `/flex-objects/builder...` and `/flex-objects/{type}/builder` | The collection builder, for super admins (see Building a Collection in Admin2). |
 | `GET/POST /flex-objects/{type}/drafts/{draft}/media` | Media for an object that is still being created. Send the draft id as `_draft` when creating the object. |
 
 Every object carries its label in `__label` and, in `__related`, the key and label of each object its relation fields point at; a related object the caller can't list shows its key only. A delete that relations block answers 409 with `code: flex_restricted` and what points at the object; one that would also change objects in a directory the caller may not change answers 403 with `code: flex_delete_forbidden` and the directories.
 
 Filters are sent as `filters[field]=value` for an exact match, `filters[field][]=a&filters[field][]=b` for any of several values, and `filters[field][from]`, `filters[field][to]` or `filters[field][contains]` for ranges and text matches. Dates in `from` and `to` take any date format PHP understands, and a date-only `to` includes the whole day. Fields that aren't in the blueprint are ignored. A relation field filters by key, and `filters[author][in]=tolkien,herbert` matches any of several.
+
+## Database Storage
+
+By default a directory keeps its objects in files. When a directory grows into the tens of thousands of objects, it can keep them in a database instead: SQLite with no setup, or MySQL, MariaDB or PostgreSQL. Lists, filters, search and counts are then answered by the database, and only the objects on the page are loaded. Everything else works as before: the same blueprint, edit forms, permissions, REST API, Twig templates and PHP classes, and per-object media stays on disk.
+
+Switch a directory over with one line in its blueprint:
+
+```yaml
+# user/blueprints/flex-objects/books.yaml
+title: Books
+storage: database
+form:
+  fields:
+    title:  { type: text, list: link, search: true }
+    author: { type: relation, to: authors, list: true }
+    year:   { type: number, index: true, list: true }
+```
+
+For a directory whose blueprint you don't own, say so in the site's settings for it instead:
+
+```yaml
+# user/config/flex/contacts.yaml
+data:
+  storage: database
+```
+
+The site settings win over the blueprint. The full form, `data.storage: { type: database, options: { media_folder: 'user-data://somewhere' } }`, sets where the media folders go. Objects already in files are moved with `bin/plugin flex-objects migrate-storage` (see Moving Data), not by changing this line on a directory that has data.
+
+All database directories share one connection, set in the plugin settings. It is opened only when a database directory is first used, so a site without one never touches a database:
+
+```yaml
+# user/config/plugins/flex-objects.yaml
+database:
+  type: mysql             # sqlite (the default), mysql or pgsql
+  prefix: shop_           # lower case letters, digits and underscores, ending in an underscore
+  auto_migrate: sqlite    # sqlite, auto or manual
+  mysql:
+    host: localhost
+    dbname: shop
+    username: shop
+    password: 'secret'
+```
+
+SQLite keeps its file at `user/data/flex-objects/flex.sqlite` unless `sqlite.path` says otherwise. `connection: name` uses a named connection of the Database plugin instead of the `mysql` or `pgsql` block, and `persistent: true` keeps a MySQL or PostgreSQL connection open between requests. Two Grav sites can share one database when their prefixes differ.
+
+The plugin needs the PDO driver of the engine it uses (`pdo_sqlite`, `pdo_mysql` or `pdo_pgsql`) and PHP 8.3 or later. It creates its tables, `<prefix>objects` and `<prefix>values` plus three small bookkeeping tables, itself on SQLite. On MySQL and PostgreSQL it waits for you:
+
+```shell
+$ bin/plugin flex-objects db status
+$ bin/plugin flex-objects db migrate
+```
+
+`db status` shows the engine, the target without the user name or password, and the steps still pending. `auto_migrate: auto` lets any engine set itself up on the first request, and `manual` never does, so only `db migrate` changes the schema.
+
+Each object is stored as JSON, with every value keeping its type. Next to it the database keeps one row for each value a list can use: the fields that are searched, shown as list columns, filtered, related or marked `index: true`. These rows are worked out in PHP with the same rules the file-based lists use, so a filter or sort gives the same objects in the same order on either storage. Passwords, 2FA secrets and other credential fields are never written there.
+
+When you add or remove such a field, the stored values follow. New fields are filled in by the next requests, two seconds at most each, or all at once with `bin/plugin flex-objects db reindex [type]`. Until a field is complete it isn't used, and a filter or sort on it is answered the slower way, so it still gives the right result. `db status` lists each database directory with its object count and the fields still being filled in, and the doctor warns while it is happening.
+
+A few limits: accounts, groups and pages keep their own storage, and so does a directory whose index class loads its own entries. A flex type can have at most 64 characters and a key at most 191 bytes. Media lives in `user/data/flex-objects/.media/<type>/<key>/`, so move that folder along with the database when you move a site to another server. Twig and PHP read the objects as always, for example `grav.get('flex').collection('books')`.
 
 ## Lists on Database Storage
 
@@ -268,6 +329,88 @@ Known differences from file storage, all in rare values:
 - Integers beyond 2^53 sort as floating-point numbers, so two that differ only past that precision sort by key.
 - Relative dates (`yesterday noon`) and dates without a time zone are read when the object is saved, in the site's time zone at that moment. After changing the site time zone, run `bin/plugin flex-objects db reindex <type> --full`.
 - Values are read from the stored data, not from a custom object class's `getFormValue()`.
+
+## Moving Data
+
+`migrate-storage` moves a directory between file storage and database storage, in either direction, and checks the copy before anything changes. Start with a dry run, which writes nothing:
+
+```shell
+$ bin/plugin flex-objects migrate-storage contacts --to=database --dry-run
+$ bin/plugin flex-objects migrate-storage contacts --to=database --switch
+$ bin/plugin flex-objects migrate-storage contacts --to=files --switch
+```
+
+The dry run lists the object count, the media size, keys the target can't take (`/`, `..`, a leading dot, more than 191 bytes for a database) and objects that can't be read.
+
+A run does this, in order:
+
+1. **Freeze.** The directory can't be changed while it is copied. Saves and deletes are refused, and the API answers 503 `flex_storage_migrating` with `Retry-After: 60`.
+2. **Copy.** Objects are copied in sorted batches under the same keys, with their created and updated times and their media folders. A run that stopped (a crash, Ctrl-C) carries on after its last key when you run the command again, and `--restart` starts over.
+3. **Check.** Every object on both sides is compared by a hash of its row, its index values and its media files (`--quick` compares media by size only). Any difference stops the run with a table of the first 20, leaves the directory frozen and switches nothing.
+4. **Switch**, only with `--switch` and only after a clean check. For `--to=database` it sets `data.storage: database` in `user/config/flex/<type>.yaml`, keeping the other keys and the old file as `<type>.yaml.bak`, then clears the cache. For `--to=files` it removes that key, or sets the target storage, the same way. When the blueprint itself names a storage as a map, the command prints the line to change by hand instead.
+
+Without `--switch` the copy is made and checked and the directory goes on using its old storage; run the command again with `--switch` to finish. The old data is never deleted. The command tells you where it is, so you can remove it once the site looks right.
+
+Moving to files writes to the storage the blueprint names, or else to a folder per object in `user/data/flex-objects/<type>/` when any object has media, or one JSON file, `user/data/flex-objects/<type>.json`. `--path` picks another stream or folder, where a name ending in `.json` or `.yaml` makes one file for all objects. A target that already holds other objects is refused unless you pass `--prune`, which removes them. `--batch=200` sets how many objects are copied per step.
+
+If a crashed run leaves the directory read-only and you don't want to run it again, remove its lock:
+
+```shell
+$ bin/plugin flex-objects migrate-storage contacts --unlock
+```
+
+The command exits with 0 when done, 1 when the check found differences or the move failed, and 2 when it refused before writing anything (bad arguments, another run holds the lock, a target that isn't empty). The doctor warns about a lock that is still in place, and says where the data of a finished move is left over. The trash needs no move: it keeps its own copy of each deleted object, whatever storage the directory uses.
+
+## Trash
+
+Turn the trash on per directory, in the blueprint or in `user/config/flex/<type>.yaml`:
+
+```yaml
+trash: true          # keep deleted objects for 30 days
+trash: { days: 90 }  # 0 keeps them until the trash is emptied by hand
+```
+
+Existing blueprints stay as they are: without `trash`, a delete removes the object for good, as before. Collections made in the Admin2 builder start with the trash on. Accounts, groups and pages never have one.
+
+With the trash on, a delete first copies the object's stored data and its media to `user/data/flex-objects/.trash/<type>/`, the same for every storage type, and then deletes it. A delete that cascades is one batch: the object, everything deleted with it, and the references the delete cleared in other objects (`on_delete: nullify`) are kept together. Objects of a cascade that sit in a directory without a trash are deleted for good, and the batch lists them as lost. If the trash copy can't be written, the delete doesn't happen.
+
+Admin2 shows a **Trash** item in the list toolbar of a directory with a trash, for anyone who may delete there. Its delete dialogs say "Move to trash", offer Undo, and keep "Delete permanently" as a separate choice. From the trash page you restore an item with everything deleted with it, restore only that item, delete a batch for good, or empty the trash.
+
+The same works over the API, with the `delete` permission on the directory:
+
+| Route | Purpose |
+|---|---|
+| `GET /flex-objects/{type}/trash` | The entries, newest first, with `search` over label and key. `meta.trash` has the retention in `days` and the number of entries in `count`. |
+| `GET /flex-objects/{type}/trash/{id}` | One entry and the stored object as `show` would give it to the caller (also needs `read`). |
+| `POST /flex-objects/{type}/trash/{id}/restore` | Restore. `{"scope": "batch"}` (the default) brings back the whole batch, parents first; `"entry"` only this entry. |
+| `DELETE /flex-objects/{type}/trash/{id}` | Delete the entry's whole batch for good. |
+| `DELETE /flex-objects/{type}/trash` | Empty the trash of the type. Entries of other types in the same batches stay. |
+
+A delete that went to the trash answers with the entry that restores it in the `X-Flex-Trash-Entry` header (and `trash` per key in a batch delete). Add `?permanent=1`, or `"permanent": true` in a batch delete, to skip the trash for that request.
+
+Restoring needs `create` on every directory it brings objects back to. Objects come back exactly as they were stored, through a normal save so hooks and search indexes see them, without running validation. The restore refuses with 409 `flex_trash_conflict` when an object with the same key exists again, and with 409 `flex_trash_dangling` when you restore a cascaded entry on its own while the object it hangs from is gone. Cleared references are put back when the field is still empty, and a multiple relation gets the keys it lost appended. A field that holds another value now, or an object that is gone, is left alone and reported. The answer lists what was `restored`, `relinked` and `skipped`, which relation fields now `dangling` point at objects that no longer exist, and the objects `lost` because their directory had no trash. A restore that stops partway reports what it brought back and leaves the rest in the trash, so restoring again finishes it.
+
+Entries older than the directory's `days` are purged, a whole batch at a time once its newest entry is old enough, when the trash is listed or written to (at most once an hour per directory) and daily by the `flex-objects-trash` scheduler job. For sites without Admin2:
+
+```shell
+$ bin/plugin flex-objects trash list books
+$ bin/plugin flex-objects trash restore books <id>
+$ bin/plugin flex-objects trash restore books <id> --scope=entry
+$ bin/plugin flex-objects trash purge books <id>
+$ bin/plugin flex-objects trash purge books --all
+```
+
+## Building a Collection in Admin2
+
+Super admins who may change the plugin settings can create a collection and edit its fields without touching a file. Open **Collections** and choose **New collection**, or choose **Edit fields** from the list toolbar of an existing collection. The page has the collection settings (title, icon, description, item label, export, trash with its days, and the storage for a new collection), the list of fields, and a side sheet for the field you are adding or editing.
+
+Each field has a kind (text, long text, Markdown, email, web address, phone, number, yes or no, dropdown, choice buttons, date, date and time, color, tags, relation, and file where the storage keeps per-object media), a label, a name, whether it is required, a default, help text and placeholder, its options for dropdowns and choice buttons, and how it shows in lists: as a column, as the link that opens the item, searched, filterable, indexed. A relation field also has the collection it points at, whether it holds several items, what a delete does (restrict, clear the reference, or delete these too) and the reverse list name. Drag a field by its handle, or press Alt with the arrow keys, to reorder. A field's name can't change once saved, because stored values stay under it: remove the field and add a new one.
+
+**Review changes** shows the YAML as it will be written, as a line diff against the file on disk, with the doctor's errors, which block saving, and warnings such as a field removed while objects still hold values for it. Saving writes `user/blueprints/flex-objects/<type>.yaml`, keeps the file as it was in `user/data/flex-objects/.blueprint-backups/<type>/` (the newest 20), and clears the cache. A new collection can be enabled in the same step. If the file changed on disk since you opened the page, nothing is overwritten: you can reload, or copy your YAML first.
+
+The builder edits only short-form blueprints in `user/blueprints/flex-objects/` whose form is a flat list of fields. Anything else opens read-only with the reason, and you edit the YAML file as before: a blueprint that belongs to a plugin or a theme, accounts, groups and pages, a blueprint with a `config` block or `@` directives, a form with tabs, sections or dotted field names, and a file that can't be read. Fields of a kind the builder doesn't offer are kept as locked rows that you can move or remove but not edit, and settings it doesn't know are written back as they were. Comments in the file are not kept. Changing the storage of an existing collection is done with `migrate-storage`, and the builder shows the command.
+
+The same steps are available to scripts as `GET /flex-objects/builder/palette`, `GET` and `PUT /flex-objects/{type}/builder`, `POST /flex-objects/builder/preview` and `POST /flex-objects/builder`, which need `api.super` and the permission to write the plugin config. The page is offered only when `GET /flex-objects` lists `builder` in `meta.features`.
 
 ## Admin2 Nested Detail Rows
 
@@ -352,7 +495,7 @@ The list API returns these previews under the reserved `__media` key of each row
 
 ## MCP Tools
 
-The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into thirteen `flex_*` tools: list directories, read a directory's metadata and blueprint, list, read, create, update and delete objects, list the objects a relation leads to, say what a delete would change, update or delete several objects at once, and list and delete their media. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
+The plugin ships an `mcp.yaml` manifest, which the API plugin serves at `GET /api/v1/mcp/tools`. An MCP server such as [grav-mcp](https://github.com/getgrav/grav-mcp) or [grav-plugin-mcp-server](https://github.com/sandymac/grav-plugin-mcp-server) turns it into fifteen `flex_*` tools: list directories, read a directory's metadata and blueprint, list, read, create, update and delete objects, list the objects a relation leads to, say what a delete would change, update or delete several objects at once, list a directory's trash and restore from it, and list and delete objects' media. Purging the trash and the collection builder are left to people: no tool does either, and `flex_delete_object` can't skip the trash. The three catalog tools (directories, metadata, blueprint) need `api.access`, the same as their routes. The object and media tools are checked at call time against the directory's own permissions (for example `api.contacts.update`), exactly like the REST routes they map to.
 
 Because an object's fields come from the directory blueprint, `flex_create_object` and `flex_update_object` take them as a single `object` argument that is sent as the request body. A model should call `flex_get_blueprint` first to learn the field names. This needs API plugin 1.0.28 or later; an older API plugin skips the manifest with a warning in the `GET /api/v1/mcp/tools` response.
 
@@ -541,6 +684,8 @@ Blueprints themselves are already safe: `user/blueprints/flex-objects/YOUR_TYPE.
 - Custom PHP object and collection classes for your own behavior
 - Objects and collections render themselves: `{% render object layout: 'default' %}`
 - Media support, relations between directories, indexes and caching
+- Database storage on SQLite, MySQL, MariaDB or PostgreSQL for large directories, and a command to move between files and database
+- A trash with batch restore, and a collection builder in Admin2
 
 ## Tricks and Tips
 
