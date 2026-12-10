@@ -204,7 +204,7 @@ In Twig, an object's relations are a method call away:
 {{ book.related('author').name }}
 {% for genre in book.related('genres') %}{{ genre.title }}{% endfor %}
 {% for b in author.referencedBy('books') %}{{ b.title }}{% endfor %}
-{% for b in flex.collection('books').preloadRelated('author') %}{{ b.related('author').name }}{% endfor %}
+{% for b in grav.get('flex').collection('books').preloadRelated('author') %}{{ b.related('author').name }}{% endfor %}
 ```
 
 `preloadRelated()` loads the authors of the whole list at once instead of one per book. Relations inside `list` fields and relations to pages are not supported yet.
