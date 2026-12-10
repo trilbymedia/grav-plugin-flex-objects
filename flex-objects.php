@@ -27,6 +27,8 @@ use Grav\Plugin\FlexObjects\Controllers\ObjectController;
 use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\FlexFormAuthorizer;
 use Grav\Plugin\FlexObjects\FlexFormFactory;
+use Grav\Plugin\FlexObjects\Migration\MigrationState;
+use Grav\Plugin\FlexObjects\Migration\StorageMigratingException;
 use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use Grav\Plugin\Form\Forms;
 use Grav\Plugin\FlexObjects\Flex;
@@ -101,6 +103,13 @@ class FlexObjectsPlugin extends Plugin
             ],
             'onApiRegisterRoutes' => [
                 ['onApiRegisterRoutes', 0]
+            ],
+            // Saves and deletes are refused while `migrate-storage` moves the directory.
+            'onFlexObjectBeforeSave' => [
+                ['onFlexObjectBeforeWrite', 1000]
+            ],
+            'onFlexObjectBeforeDelete' => [
+                ['onFlexObjectBeforeWrite', 1000]
             ],
             'onApiSidebarItems' => [
                 ['onApiSidebarItems', 0]
@@ -439,6 +448,21 @@ class FlexObjectsPlugin extends Plugin
         $response = $controller->serve($type, $key, $filename, is_string($field) ? $field : null, $event['request']);
 
         $this->grav->close($response);
+    }
+
+    /**
+     * [onFlexObjectBeforeSave, onFlexObjectBeforeDelete] Refuse the write while `bin/plugin flex-objects migrate-storage` is moving the directory.
+     *
+     * @param Event $event
+     * @return void
+     * @throws StorageMigratingException
+     */
+    public function onFlexObjectBeforeWrite(Event $event): void
+    {
+        $directory = $event['directory'] ?? null;
+        if ($directory instanceof FlexDirectory) {
+            MigrationState::assertWritable($directory->getFlexType(), $this->grav);
+        }
     }
 
     /**

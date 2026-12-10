@@ -355,6 +355,37 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     // ------------------------------------------------------------- writing
 
     /**
+     * Write rows moved here from another storage (`bin/plugin flex-objects migrate-storage`), keeping their times: `__META.storage_timestamp` becomes the update time and `__META.created_timestamp` (the update time when the source has none) the creation time. A normal save ignores `__META` times and uses the clock.
+     *
+     * Rows are written under the key they are given, and a key that this storage would change (a case-insensitive storage lower cases it) or refuse is an error, so a moved object never lands under another key. Writing an object again replaces it, creation time included, so an interrupted move can be run again.
+     *
+     * @param array<string, array<string, mixed>> $rows
+     * @return array<string, array<string, mixed>> the rows as saved, with their `__META`
+     */
+    public function importRows(array $rows): array
+    {
+        $list = [];
+        foreach ($rows as $key => $row) {
+            $key = (string)$key;
+            $meta = is_array($row['__META'] ?? null) ? $row['__META'] : [];
+            $updated = (int)($meta['storage_timestamp'] ?? 0);
+            $updated = $updated > 0 ? $updated : time();
+            $created = (int)($meta['created_timestamp'] ?? 0);
+            $created = $created > 0 ? min($created, $updated) : $updated;
+
+            if (str_contains($key, '@@') || $this->normalizeKey($key) !== $key) {
+                throw new InvalidArgumentException(sprintf('Storage key "%s" would be stored as "%s"', $key, str_contains($key, '@@') ? 'a new key' : $this->normalizeKey($key)));
+            }
+            // The key is the one given, whatever the key field of the row says.
+            unset($row[$this->keyField], $row['__META']);
+
+            $list[$key] = $this->saveRow($key, $row, ['created' => $created, 'updated' => $updated]);
+        }
+
+        return $list;
+    }
+
+    /**
      * {@inheritdoc}
      */
     public function createRows(array $rows): array
@@ -642,9 +673,10 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
 
     /**
      * @param array<string, mixed> $row
+     * @param array{created: int, updated: int}|null $stamps times to store instead of the clock, for {@see importRows()}
      * @return array<string, mixed>
      */
-    protected function saveRow(string $key, array $row): array
+    protected function saveRow(string $key, array $row, ?array $stamps = null): array
     {
         if (isset($row[$this->keyField]) && is_scalar($row[$this->keyField])) {
             $key = (string)$row[$this->keyField];
@@ -672,15 +704,17 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $stored = (array)json_decode($json, true, 512, JSON_THROW_ON_ERROR);
         $data = $this->readBack($key, $stored);
         $now = time();
+        $created = $stamps['created'] ?? $now;
+        $updated = $stamps['updated'] ?? $now;
 
-        // The objects row and its values change together. `created_at` is set on insert only.
-        $this->conn()->transaction(function (Connection $c) use ($key, $json, $data, $now): void {
+        // The objects row and its values change together. `created_at` is set on insert only, except for an import, which sets both times.
+        $this->conn()->transaction(function (Connection $c) use ($key, $json, $data, $created, $updated, $stamps): void {
             $index = $this->writeValues($c, $key, $data);
             $c->upsert(
                 $this->objectsTable(),
-                ['type' => $this->type, 'obj_key' => $key, 'created_at' => $now, 'updated_at' => $now, 'data' => $json, 'index_json' => $index],
+                ['type' => $this->type, 'obj_key' => $key, 'created_at' => $created, 'updated_at' => $updated, 'data' => $json, 'index_json' => $index],
                 ['type', 'obj_key'],
-                ['updated_at', 'data', 'index_json']
+                $stamps === null ? ['updated_at', 'data', 'index_json'] : ['created_at', 'updated_at', 'data', 'index_json']
             );
         });
 

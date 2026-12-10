@@ -33,6 +33,9 @@
     * New collections from the builder keep deleted objects in the trash for 30 days by default, and can be enabled in the same request
     * The directories overview lists `builder` in `meta.features` and each directory's `builder` status (editable, or why not) when the caller may use the builder
     * The doctor can check a blueprint before it is written to disk
+    * `bin/plugin flex-objects migrate-storage <type> --to=database|files` moves a directory between file storage and database storage, in both directions. It copies the objects in sorted batches with their created and updated times and their media folders, then checks every object (a hash of each row, the index values, each media file), and `--switch` makes the directory use the new storage only after a clean check by setting `data.storage` in `user/config/flex/<type>.yaml` (the old file is kept as `.bak`)
+    * `migrate-storage --dry-run` lists the counts, the media size, keys the database can't take (`/`, `..`, a leading dot, more than 191 bytes) and rows that can't be read, before anything is written. A run that stopped carries on after its last key when run again (`--restart` starts over), the old data is never deleted, and a target that already holds other rows is refused unless `--prune`
+    * While `migrate-storage` runs, the directory can't be changed: saves and deletes are refused and the API answers 503 `flex_storage_migrating` with `Retry-After: 60`. A crashed run leaves the directory read-only until the command is run again or `migrate-storage <type> --unlock` removes its lock
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2

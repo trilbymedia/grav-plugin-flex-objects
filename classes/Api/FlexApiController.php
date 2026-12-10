@@ -2149,6 +2149,20 @@ class FlexApiController extends AbstractApiController
      */
     private function assertGenericWriteAllowed(FlexDirectory $directory): void
     {
+        // `migrate-storage` is moving this directory: 503 until it is done (see MigrationState).
+        $lock = \Grav\Plugin\FlexObjects\Migration\MigrationState::frozen($directory->getFlexType(), $this->grav);
+        if ($lock !== null) {
+            $e = new \Grav\Plugin\FlexObjects\Migration\StorageMigratingException($directory->getFlexType(), $lock);
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(
+                503,
+                'Service Unavailable',
+                $e->getMessage(),
+                ['Retry-After' => (string)\Grav\Plugin\FlexObjects\Migration\StorageMigratingException::RETRY_AFTER],
+                null,
+                \Grav\Plugin\FlexObjects\Migration\StorageMigratingException::CODE,
+            );
+        }
+
         if (in_array($directory->getFlexType(), self::DEDICATED_WRITE_ONLY_TYPES, true)) {
             throw new \Grav\Plugin\Api\Exceptions\ForbiddenException(
                 "The '{$directory->getFlexType()}' directory must be modified through its dedicated API endpoint.",
