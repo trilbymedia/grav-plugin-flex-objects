@@ -596,7 +596,8 @@ class FlexApiController extends AbstractApiController
         $defaultPerPage = isset($listOptions['per_page']) ? (int) $listOptions['per_page'] : null;
         $pagination = $this->getPagination($request, $defaultPerPage);
 
-        $collection = $this->viewCollection($directory, $request->getQueryParams(), $this->hasFlexPermission($request, $directory, 'read'));
+        $mayRead = $this->hasFlexPermission($request, $directory, 'read');
+        $collection = $this->viewCollection($directory, $request->getQueryParams(), $mayRead);
 
         $total = $collection->count();
 
@@ -613,7 +614,7 @@ class FlexApiController extends AbstractApiController
 
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $fieldAccess);
+            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $fieldAccess, $mayRead);
         }
 
         return ApiResponse::paginated(
@@ -2300,7 +2301,7 @@ class FlexApiController extends AbstractApiController
         return $object->getProperty($field);
     }
 
-    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail, array $mediaColumns, FieldAccess $fieldAccess): array
+    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail, array $mediaColumns, FieldAccess $fieldAccess, bool $mayRead = false): array
     {
         $data = ['key' => $object->getKey()];
 
@@ -2333,8 +2334,9 @@ class FlexApiController extends AbstractApiController
                     }
                 }
             }
-        } else {
+        } elseif ($mayRead) {
             // No list config: all the data, minus the secret and hidden fields every other endpoint leaves out.
+            // Only for callers who may read objects; a list-only caller gets the keys alone.
             $all = $object->jsonSerialize();
             if (is_array($all)) {
                 $data = array_merge($data, $fieldAccess->stripRow($all));

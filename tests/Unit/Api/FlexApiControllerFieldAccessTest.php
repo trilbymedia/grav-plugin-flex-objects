@@ -270,9 +270,13 @@ class FlexApiControllerFieldAccessTest extends TestCase
         ]);
         $access = (new ReflectionMethod($this->controller, 'fieldInfo'))->invoke($this->controller, $this->directory)['full'];
 
-        $row = (new ReflectionMethod($this->controller, 'serializeForList'))->invoke($this->controller, $object, [], null, [], $access);
+        $serialize = new ReflectionMethod($this->controller, 'serializeForList');
+        $row = $serialize->invoke($this->controller, $object, [], null, [], $access, true);
 
         self::assertSame(['key' => 'k1', 'title' => 'Dune', 'header' => ['ok' => 'yes']], $row);
+
+        // A caller with list but not read gets the keys alone.
+        self::assertSame(['key' => 'k1'], $serialize->invoke($this->controller, $object, [], null, [], $access, false));
     }
 
     #[Test]
