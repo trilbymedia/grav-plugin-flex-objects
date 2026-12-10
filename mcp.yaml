@@ -248,7 +248,8 @@ tools:
       the deleted object's `key` and `label`, when and by whom it was deleted,
       and its `batch`: the objects deleted in the same action (a delete that
       cascaded) share one batch, with `batch_size` entries and `batch_root`
-      naming the object the person actually deleted. `meta.trash` gives the
+      naming the object the person actually deleted (null when the caller may
+      not list that object's directory). `meta.trash` gives the
       directory's retention in days and the number of entries. Only
       directories with trash enabled keep entries; the caller needs the delete
       permission on the directory.

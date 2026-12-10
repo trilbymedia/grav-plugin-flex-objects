@@ -128,7 +128,8 @@ abstract class TrashTestCase extends TestCase
             'books' => [
                 "  title:\n    type: text\n  author:\n    type: relation\n    to: authors\n    on_delete: nullify\n"
                 . "  genres:\n    type: relation\n    to: genres\n    multiple: true\n    on_delete: nullify\n"
-                . "  secret:\n    type: password\n  internal:\n    type: text\n    security@: admin.super\n",
+                . "  secret:\n    type: password\n  internal:\n    type: text\n    security@: admin.super\n"
+                . "  editor:\n    type: relation\n    to: authors\n    on_delete: nullify\n    security@: admin.super\n",
                 ['class' => FolderStorage::class, 'options' => ['folder' => "{$rel}/data/books"]],
             ],
             'reviews' => [

@@ -103,9 +103,10 @@ trait ServesTrash
         $hidden = 0;
         $nullified = [];
         $lost = [];
+        $mayFollow = $this->trashRelationVisible($request);
         foreach ($trash->batchEntries((string) $entry['batch']) as $member) {
             foreach ((array) ($member['nullified'] ?? []) as $n) {
-                if ($this->mayList($this->getFlex()->getDirectory((string) ($n['type'] ?? '')), $request)) {
+                if ($mayFollow((string) ($n['type'] ?? ''), (string) ($n['relation'] ?? ''))) {
                     $nullified[] = ['type' => (string) $n['type'], 'key' => (string) $n['key'], 'relation' => (string) $n['relation'], 'removed' => array_values((array) ($n['removed'] ?? []))];
                 }
             }
@@ -164,7 +165,7 @@ trait ServesTrash
         try {
             $result = $trash->restore($directory->getFlexType(), (string) $entry['id'], $scope, $this->trashMay($request), $label);
         } catch (TrashException $e) {
-            return $this->trashRefusal($e);
+            return $this->trashRefusal($e, $directory, $request);
         }
         $result = $this->visibleRestoreResult($result, $request);
 
@@ -195,17 +196,34 @@ trait ServesTrash
         foreach (['skipped', 'lost', 'failed'] as $part) {
             $result[$part] = array_values(array_filter((array) ($result[$part] ?? []), static fn (array $item): bool => $mayList((string) $item['type'])));
         }
-        $result['dangling'] = array_values(array_filter((array) ($result['dangling'] ?? []), function (array $item) use ($mayList, $request): bool {
-            $directory = $this->getFlex()->getDirectory((string) $item['type']);
-            $relation = $directory?->getRelation((string) $item['relation']);
-            if ($relation === null || !$mayList((string) $item['type']) || !$mayList($relation->targetType)) {
+        $mayFollow = $this->trashRelationVisible($request);
+        $result['dangling'] = array_values(array_filter((array) ($result['dangling'] ?? []), static fn (array $item): bool => $mayFollow((string) $item['type'], (string) $item['relation'])));
+
+        return $result;
+    }
+
+    /**
+     * Whether the caller may see a relation of a directory named in a trash response: it may list the directory and
+     * the one the relation points at, and see the relation field.
+     *
+     * @return \Closure(string, string): bool
+     */
+    private function trashRelationVisible(ServerRequestInterface $request): \Closure
+    {
+        $listable = [];
+        $mayList = function (string $type) use (&$listable, $request): bool {
+            return $listable[$type] ??= $this->mayList($this->getFlex()->getDirectory($type), $request);
+        };
+
+        return function (string $type, string $name) use ($mayList, $request): bool {
+            $directory = $this->getFlex()->getDirectory($type);
+            $relation = $directory?->getRelation($name);
+            if ($relation === null || !$mayList($type) || !$mayList($relation->targetType)) {
                 return false;
             }
 
             return !$this->fieldInfo($directory, $request)['access']->isBlocked($relation->field);
-        }));
-
-        return $result;
+        };
     }
 
     /**
@@ -360,6 +378,12 @@ trait ServesTrash
             }
         }
 
+        // The root of a batch from a directory the caller may not list stays unnamed.
+        $batchRoot = ['type' => $rootType, 'key' => $rootKey, 'label' => $rootLabel];
+        if (empty($entry['root']) && !$this->mayList($this->getFlex()->getDirectory($rootType), $request)) {
+            $batchRoot = null;
+        }
+
         return [
             'id' => (string) $entry['id'],
             'key' => (string) $entry['key'],
@@ -370,7 +394,7 @@ trait ServesTrash
             'root' => !empty($entry['root']),
             'depth' => (int) ($entry['depth'] ?? 0),
             'batch_size' => $sizes[(string) $entry['batch']] ?? 1,
-            'batch_root' => ['type' => $rootType, 'key' => $rootKey, 'label' => $rootLabel],
+            'batch_root' => $batchRoot,
             'media' => !empty($entry['media']),
         ];
     }
@@ -412,8 +436,18 @@ trait ServesTrash
         };
     }
 
-    private function trashRefusal(TrashException $e): ResponseInterface
+    /**
+     * The problem response of a refused restore or purge. The objects a restore of one entry is missing are named
+     * only where the caller may see the relation that leads to them ({@see trashRelationVisible()}).
+     */
+    private function trashRefusal(TrashException $e, ?FlexDirectory $directory = null, ?ServerRequestInterface $request = null): ResponseInterface
     {
+        $details = $e->getDetails();
+        if ($e->getErrorCode() === TrashException::DANGLING && isset($details['missing'])) {
+            $mayFollow = $directory !== null && $request !== null ? $this->trashRelationVisible($request) : null;
+            $details['missing'] = array_values(array_filter((array) $details['missing'], static fn ($item): bool => is_array($item)
+                && $mayFollow !== null && $mayFollow($directory->getFlexType(), (string) ($item['relation'] ?? ''))));
+        }
         $status = $e->getStatus();
         $title = match ($status) {
             403 => 'Forbidden',
@@ -421,7 +455,7 @@ trait ServesTrash
             409 => 'Conflict',
             default => 'Internal Server Error',
         };
-        $body = ['status' => $status, 'title' => $title, 'code' => $e->getErrorCode(), 'detail' => $e->getMessage()] + $e->getDetails();
+        $body = ['status' => $status, 'title' => $title, 'code' => $e->getErrorCode(), 'detail' => $e->getMessage()] + $details;
 
         return new Response($status, ['Content-Type' => 'application/problem+json', 'Cache-Control' => 'no-store, max-age=0'], (string) json_encode($body, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
     }

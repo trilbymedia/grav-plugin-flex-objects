@@ -222,6 +222,74 @@ class TrashApiTest extends TrashTestCase
     }
 
     #[Test]
+    public function the_root_of_a_batch_in_a_directory_the_caller_may_not_list_stays_unnamed(): void
+    {
+        $this->seed();
+        $this->delete('books', 'hobbit');
+        $this->super = false;
+
+        $this->granted = ['api.access', 'flex.reviews.delete', 'flex.reviews.list', 'flex.books.list'];
+        $named = $this->json($this->call('trashList', ['type' => 'reviews']))['data'];
+        self::assertSame(['type' => 'books', 'key' => 'hobbit', 'label' => 'The Hobbit'], $named[0]['batch_root']);
+
+        $this->granted = ['api.access', 'flex.reviews.delete', 'flex.reviews.list'];
+        $this->controller = null;
+        $hidden = $this->json($this->call('trashList', ['type' => 'reviews']))['data'];
+        self::assertCount(2, $hidden);
+        foreach ($hidden as $item) {
+            self::assertNull($item['batch_root']);
+        }
+    }
+
+    #[Test]
+    public function cleared_relations_are_named_only_where_the_caller_sees_the_relation_and_its_target(): void
+    {
+        $this->seed();
+        $this->put('books', 'silmarillion', ['title' => 'The Silmarillion', 'author' => 'tolkien', 'editor' => 'herbert']);
+        $this->delete('authors', 'herbert');
+        $id = $this->entryOf('authors', 'herbert')['id'];
+
+        // A super admin sees both: dune's author and the Silmarillion's guarded editor.
+        $all = $this->json($this->call('trashShow', ['type' => 'authors', 'id' => $id]))['data']['nullified'];
+        self::assertEqualsCanonicalizing(['dune:author', 'silmarillion:editor'], array_map(static fn (array $n): string => "{$n['key']}:{$n['relation']}", $all));
+
+        // Not the editor, whose field `security@` takes away.
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.authors.delete', 'flex.authors.read', 'flex.authors.list', 'flex.books.list'];
+        $this->controller = null;
+        $seen = $this->json($this->call('trashShow', ['type' => 'authors', 'id' => $id]))['data']['nullified'];
+        self::assertSame(['dune:author'], array_map(static fn (array $n): string => "{$n['key']}:{$n['relation']}", $seen));
+
+        // Nothing, without `list` on the authors the relation leads to.
+        $this->granted = ['api.access', 'flex.authors.delete', 'flex.authors.read', 'flex.books.list'];
+        $this->controller = null;
+        self::assertSame([], $this->json($this->call('trashShow', ['type' => 'authors', 'id' => $id]))['data']['nullified']);
+    }
+
+    #[Test]
+    public function a_refused_entry_restore_names_missing_objects_only_where_the_caller_may_list_them(): void
+    {
+        $this->seed();
+        $this->delete('books', 'hobbit');
+        $id = $this->entryOf('reviews', 'r1')['id'];
+        $this->super = false;
+
+        $this->granted = ['api.access', 'flex.reviews.create', 'flex.books.list', 'flex.reviews.list'];
+        $body = $this->json($this->call('trashRestore', ['type' => 'reviews', 'id' => $id], [], ['scope' => 'entry']));
+        self::assertSame('flex_trash_dangling', $body['code']);
+        self::assertSame([['type' => 'books', 'key' => 'hobbit', 'relation' => 'book']], $body['missing']);
+
+        $this->granted = ['api.access', 'flex.reviews.create', 'flex.reviews.list'];
+        $this->controller = null;
+        $response = $this->call('trashRestore', ['type' => 'reviews', 'id' => $id], [], ['scope' => 'entry']);
+        self::assertSame(409, $response->getStatusCode());
+        $body = $this->json($response);
+        self::assertSame('flex_trash_dangling', $body['code']);
+        self::assertSame([], $body['missing']);
+        self::assertStringNotContainsString('hobbit', (string) $response->getBody());
+    }
+
+    #[Test]
     public function purge_needs_delete_on_every_type_and_empty_on_the_type(): void
     {
         $this->seed();
