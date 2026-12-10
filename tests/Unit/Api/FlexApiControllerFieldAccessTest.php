@@ -141,6 +141,36 @@ class FlexApiControllerFieldAccessTest extends TestCase
     }
 
     #[Test]
+    public function the_metadata_gives_no_options_or_relation_of_a_field_the_caller_may_not_read(): void
+    {
+        $this->extraFields = [
+            'region' => ['type' => 'select', 'security@' => 'admin.tax', 'options' => ['eu' => 'EU', 'us' => 'US']],
+            'owner' => ['type' => 'relation', 'to' => 'accounts', '@security' => ['admin.tax']],
+            'shelf' => ['type' => 'select', 'options' => ['a' => 'A']],
+        ];
+        $this->config['admin.list.fields'] += ['region' => null, 'shelf' => null];
+
+        $byName = array_column($this->invoke('describeFields', $this->request([])), null, 'name');
+        self::assertArrayNotHasKey('options', $byName['region']);
+        self::assertArrayNotHasKey('relation', $byName['owner']);
+        self::assertSame(['a' => 'A'], $byName['shelf']['options']);
+
+        [$types, $options] = $this->invoke('describeListFields', $this->config['admin.list.fields'], $this->request([]));
+        self::assertSame('select', $types['region']);
+        self::assertArrayNotHasKey('region', $options);
+        self::assertSame(['a' => 'A'], $options['shelf']);
+
+        // A caller who passes the rule gets them.
+        $this->passes = ['admin.tax'];
+        (new \ReflectionProperty(FlexApiController::class, 'fieldInfo'))->setValue($this->controller, []);
+        $byName = array_column($this->invoke('describeFields', $this->request([])), null, 'name');
+        self::assertSame(['eu' => 'EU', 'us' => 'US'], $byName['region']['options']);
+        self::assertSame('accounts', $byName['owner']['relation']['to']);
+        [, $options] = $this->invoke('describeListFields', $this->config['admin.list.fields'], $this->request([]));
+        self::assertSame(['eu' => 'EU', 'us' => 'US'], $options['region']);
+    }
+
+    #[Test]
     public function filters_on_fields_the_caller_may_not_use_are_dropped(): void
     {
         $filters = $this->knownFilters([

@@ -2704,7 +2704,7 @@ class FlexApiController extends AbstractApiController
         // mis-reported as `text`.
         $list = $config['list'] ?? [];
         $listFields = $list['fields'] ?? [];
-        [$fieldTypes, $fieldOptions] = $this->describeListFields($directory, $listFields);
+        [$fieldTypes, $fieldOptions] = $this->describeListFields($directory, $listFields, $request);
         $detail = $this->normalizeDetailConfig($directory, $list['detail'] ?? null, $user, $request);
         if ($detail !== null) {
             $list['detail'] = $detail;
@@ -2730,7 +2730,7 @@ class FlexApiController extends AbstractApiController
      * @param array<string, mixed> $listFields
      * @return array{0: array<string, string>, 1: array<string, array<string, string>>}
      */
-    private function describeListFields(FlexDirectory $directory, array $listFields): array
+    private function describeListFields(FlexDirectory $directory, array $listFields, ?ServerRequestInterface $request = null): array
     {
         $fieldTypes = [];
         $fieldOptions = [];
@@ -2738,6 +2738,8 @@ class FlexApiController extends AbstractApiController
         try {
             $blueprint = $directory->getBlueprint();
             $formFields = $blueprint->fields();
+            // The options of a column the caller can't read stay out, as they do in the metadata's fields.
+            $access = FieldAccess::fromFields($formFields, [], [], [], $request !== null ? $this->securityCheck($request) : null);
             $schema = null;
             foreach ($listFields as $fieldName => $listFieldCfg) {
                 $listDef = (array) ($listFieldCfg['field'] ?? []);
@@ -2754,7 +2756,7 @@ class FlexApiController extends AbstractApiController
                 $fieldTypes[$fieldName] = $listDef['type'] ?? $formDef['type'] ?? 'text';
 
                 $options = $listDef['options'] ?? $formDef['options'] ?? null;
-                $normalized = $this->normalizeOptionLabels($options);
+                $normalized = $access->isBlocked((string) $fieldName) ? null : $this->normalizeOptionLabels($options);
                 if ($normalized !== null) {
                     $fieldOptions[$fieldName] = $normalized;
                 }
@@ -2811,7 +2813,7 @@ class FlexApiController extends AbstractApiController
             && $this->isDirectoryAuthorized($relatedDirectory, 'delete', $user, $request);
 
         $fields = $this->resolveDetailFields($relatedDirectory, $detail['fields'] ?? null);
-        [$fieldTypes, $fieldOptions] = $this->describeListFields($relatedDirectory, $fields);
+        [$fieldTypes, $fieldOptions] = $this->describeListFields($relatedDirectory, $fields, $request);
         $relatedOptions = $relatedDirectory->getConfig('admin.list.options') ?? [];
         $sort = $this->normalizeSortConfig($relation['sort'] ?? ($relatedOptions['order'] ?? []));
 

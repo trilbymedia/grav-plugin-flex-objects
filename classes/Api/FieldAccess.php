@@ -321,16 +321,21 @@ final class FieldAccess
 
     /**
      * `filter` and `sortable` of a described field as the metadata reports them: both are off unless the caller can
-     * actually filter and sort by the field.
+     * actually filter and sort by the field. A blocked field also loses its `options` and `relation`.
      *
      * @param array<string, mixed> $entry
      * @return array<string, mixed>
      */
     public function restrictEntry(array $entry, bool $mayRead): array
     {
-        if (!$this->allows((string) ($entry['name'] ?? ''), $mayRead)) {
+        $name = (string) ($entry['name'] ?? '');
+        if (!$this->allows($name, $mayRead)) {
             $entry['filter'] = null;
             $entry['sortable'] = false;
+        }
+        if ($this->isBlocked($name)) {
+            // The options of a field the caller can't read are values it can't read either.
+            unset($entry['options'], $entry['relation']);
         }
 
         return $entry;
