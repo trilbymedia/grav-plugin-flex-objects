@@ -1,0 +1,824 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Grav\Plugin\FlexObjects\Storage;
+
+use Grav\Common\Filesystem\Folder;
+use Grav\Common\Grav;
+use Grav\Framework\Flex\FlexIndex;
+use Grav\Framework\Flex\FlexStorageQuery;
+use Grav\Framework\Flex\FlexStorageResult;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
+use Grav\Framework\Flex\Storage\AbstractFilesystemStorage;
+use Grav\Plugin\FlexObjects\Database\FlexDb;
+use Grav\Plugin\FlexObjects\Database\FlexDbException;
+use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Database\Connection;
+use InvalidArgumentException;
+use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use RuntimeException;
+use function array_chunk;
+use function array_fill;
+use function array_key_exists;
+use function count;
+use function implode;
+use function in_array;
+use function is_array;
+use function is_scalar;
+use function is_string;
+use function json_decode;
+use function json_encode;
+use function strlen;
+
+/**
+ * Flex storage in the plugin's database (`storage: database`): one row per object in `{prefix}objects`, the stored row as JSON, and one row per queryable value in `{prefix}values` (see {@see QueryValues}).
+ *
+ * Keys follow SimpleStorage's rules (the `key` option names a data field to take the key from, otherwise a generated key), and a key also names the object's media folder, `{media_folder}/{key}/`, so it is checked as the folder storage checks it and may be at most 191 bytes.
+ *
+ * Every SQL value is bound. The only identifiers are the validated table prefix plus fixed suffixes and fixed column names; field names are values (`field = ?`).
+ *
+ * The set of query and index fields comes from the blueprint, so it can change. {@see Reindexer} keeps the stored values in step: until a new field is backfilled it is neither a query field nor an index field, and callers fall back to loading objects, which is correct, only slower.
+ */
+class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryableStorageInterface
+{
+    /** Longest key and longest flex type, in bytes: the widths of `obj_key` and `type`. */
+    public const KEY_MAX = 191;
+    public const TYPE_MAX = 64;
+
+    /** Keys per `IN (...)` list, well under every engine's bind limit. */
+    private const CHUNK = 500;
+
+    private const JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
+
+    protected string $type;
+    protected string $mediaFolder;
+    protected ?string $mediaBase = null;
+    /** @var list<string> */
+    protected array $queryFields;
+    /** @var list<string> */
+    protected array $booleanFields;
+
+    private ?FlexDb $db;
+    private ?Reindexer $reindexer = null;
+    private float $reindexSeconds;
+    private int $reindexBatch;
+    private bool $ready = false;
+
+    /**
+     * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder`, `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), and from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`. Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function __construct(array $options)
+    {
+        $type = $options['type'] ?? null;
+        if (!is_string($type) || $type === '') {
+            throw new InvalidArgumentException('Database storage needs the `type` option: the flex type');
+        }
+        if (strlen($type) > self::TYPE_MAX) {
+            throw new InvalidArgumentException(sprintf('Flex type "%s" is longer than %d characters, which database storage can keep', $type, self::TYPE_MAX));
+        }
+
+        $this->type = $type;
+        $this->keyField = is_string($options['key'] ?? null) && $options['key'] !== '' ? $options['key'] : 'storage_key';
+        $this->keyLen = (int)($options['key_len'] ?? 32);
+        $this->caseSensitive = (bool)($options['case_sensitive'] ?? true);
+        $this->mediaFolder = is_string($options['media_folder'] ?? null) && $options['media_folder'] !== ''
+            ? rtrim($options['media_folder'], '/')
+            : "user-data://flex-objects/.media/{$type}";
+        if (str_contains($this->mediaFolder, '..') || str_contains($this->mediaFolder, "\0")) {
+            throw new InvalidArgumentException(sprintf('Storage option `media_folder` of flex type "%s" must not contain `..`', $type));
+        }
+
+        $this->initIndexOptions($options);
+        $fields = QueryValues::queryFields($options);
+        $this->queryFields = $fields['fields'];
+        $this->booleanFields = $fields['boolean'];
+
+        $this->reindexSeconds = max(0.0, (float)($options['reindex_seconds'] ?? Reindexer::REQUEST_SECONDS));
+        $this->reindexBatch = max(1, (int)($options['reindex_batch'] ?? Reindexer::BATCH));
+
+        $db = $options['db'] ?? null;
+        $this->db = $db instanceof FlexDb ? $db : null;
+    }
+
+    // ------------------------------------------------------------------ meta
+
+    public function getFlexType(): string
+    {
+        return $this->type;
+    }
+
+    /**
+     * The index fields whose values every entry carries now: the declared ones that are backfilled.
+     *
+     * @return string[]
+     */
+    public function getIndexFields(): array
+    {
+        if (!$this->indexFields) {
+            return [];
+        }
+
+        $this->conn();
+        $ready = $this->reindexer()->readyFields();
+
+        return array_values(array_filter($this->indexFields, static fn (string $field): bool => isset($ready[$field])));
+    }
+
+    /**
+     * Index fields as the blueprint declares them, ready or not.
+     *
+     * @return list<string>
+     */
+    public function getDeclaredIndexFields(): array
+    {
+        return array_values($this->indexFields);
+    }
+
+    /**
+     * Query fields whose values are in the values table now. Push-down may only use these.
+     *
+     * @return list<string>
+     */
+    public function getQueryFields(): array
+    {
+        $this->conn();
+        $ready = $this->reindexer()->readyFields();
+
+        return array_values(array_filter($this->queryFields, static fn (string $field): bool => isset($ready[$field]) && str_contains($ready[$field], 'q')));
+    }
+
+    /**
+     * Query fields as the blueprint asks for them, ready or not.
+     *
+     * @return list<string>
+     */
+    public function getDeclaredQueryFields(): array
+    {
+        return $this->queryFields;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getBooleanFields(): array
+    {
+        return $this->booleanFields;
+    }
+
+    /**
+     * Every field the values and the index entries are written for, with what it is: `q` query field, `b` compared as a boolean, `i` index field, `r0`/`r1` single or multiple relation. A field whose description changes is rebuilt.
+     *
+     * @return array<string, string>
+     */
+    public function getFieldSignatures(): array
+    {
+        $list = [];
+        foreach ($this->queryFields as $field) {
+            $list[$field] = 'q' . (in_array($field, $this->booleanFields, true) ? 'b' : '');
+        }
+        foreach ($this->indexFields as $field) {
+            $list[$field] = ($list[$field] ?? '') . 'i' . (isset($this->indexRelations[$field]) ? ($this->indexRelations[$field] ? 'r1' : 'r0') : '');
+        }
+        ksort($list, SORT_STRING);
+
+        return $list;
+    }
+
+    public function getStorageId(): string
+    {
+        $db = $this->db();
+
+        return sha1($db->engine() . '|' . $db->target() . '|' . $db->prefix() . '|' . $this->type);
+    }
+
+    public function getDb(): FlexDb
+    {
+        return $this->db();
+    }
+
+    public function reindexer(): Reindexer
+    {
+        return $this->reindexer ??= new Reindexer($this, $this->db(), $this->reindexBatch);
+    }
+
+    /**
+     * Number of objects and the newest update, for counts and badges.
+     *
+     * @return array{count: int, updated: int|null}
+     */
+    public function stats(): array
+    {
+        $c = $this->conn();
+        $row = $c->fetchRow("SELECT COUNT(*) AS n, MAX(updated_at) AS updated FROM {$this->objectsTable()} WHERE type = ?", [$this->type]);
+
+        return [
+            'count' => (int)($row['n'] ?? 0),
+            'updated' => isset($row['updated']) ? (int)$row['updated'] : null,
+        ];
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * Push-down comes with the query compiler; until then every query falls back to the in-memory path.
+     */
+    public function query(FlexStorageQuery $query): ?FlexStorageResult
+    {
+        return null;
+    }
+
+    // ------------------------------------------------------------- reading
+
+    /**
+     * {@inheritdoc}
+     */
+    public function getExistingKeys(): array
+    {
+        $c = $this->conn();
+        $fields = $this->getIndexFields();
+        $list = [];
+        foreach ($c->fetchAll("SELECT obj_key, updated_at, index_json FROM {$this->objectsTable()} WHERE type = ? ORDER BY obj_key", [$this->type]) as $row) {
+            $key = (string)$row['obj_key'];
+            $list[$key] = $this->entry($key, $row, $fields);
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * Keys that don't exist are left out.
+     */
+    public function getMetaData(array $keys, bool $reload = false): array
+    {
+        $keys = $this->cleanKeys($keys);
+        if (!$keys) {
+            return [];
+        }
+
+        $c = $this->conn();
+        $fields = $this->getIndexFields();
+        $found = [];
+        foreach (array_chunk($keys, self::CHUNK) as $chunk) {
+            $sql = "SELECT obj_key, updated_at, index_json FROM {$this->objectsTable()} WHERE type = ? AND obj_key IN (" . self::placeholders(count($chunk)) . ')';
+            foreach ($c->fetchAll($sql, [$this->type, ...$chunk]) as $row) {
+                $key = (string)$row['obj_key'];
+                $found[$key] = $this->entry($key, $row, $fields);
+            }
+        }
+
+        $list = [];
+        foreach ($keys as $key) {
+            if (isset($found[$key])) {
+                $list[$key] = $found[$key];
+            }
+        }
+
+        return $list;
+    }
+
+    public function hasKey(string $key): bool
+    {
+        return $this->hasKeys([$key])[$key] ?? false;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function hasKeys(array $keys): array
+    {
+        $list = [];
+        foreach ($keys as $key) {
+            $list[(string)$key] = false;
+        }
+
+        $clean = $this->cleanKeys($keys);
+        if (!$clean) {
+            return $list;
+        }
+
+        $c = $this->conn();
+        foreach (array_chunk($clean, self::CHUNK) as $chunk) {
+            $sql = "SELECT obj_key FROM {$this->objectsTable()} WHERE type = ? AND obj_key IN (" . self::placeholders(count($chunk)) . ')';
+            foreach ($c->fetchAll($sql, [$this->type, ...$chunk]) as $row) {
+                $list[(string)$row['obj_key']] = true;
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function readRows(array $rows, ?array &$fetched = null): array
+    {
+        $load = [];
+        foreach ($rows as $key => $row) {
+            if (null === $row || is_scalar($row)) {
+                $load[] = (string)$key;
+            }
+        }
+
+        $loaded = [];
+        $clean = $this->cleanKeys($load);
+        if ($clean) {
+            $c = $this->conn();
+            foreach (array_chunk($clean, self::CHUNK) as $chunk) {
+                $sql = "SELECT obj_key, created_at, updated_at, data FROM {$this->objectsTable()} WHERE type = ? AND obj_key IN (" . self::placeholders(count($chunk)) . ')';
+                foreach ($c->fetchAll($sql, [$this->type, ...$chunk]) as $row) {
+                    $key = (string)$row['obj_key'];
+                    $loaded[$key] = $this->decodeRow($key, $row);
+                }
+            }
+        }
+
+        $list = [];
+        foreach ($rows as $key => $row) {
+            if (null === $row || is_scalar($row)) {
+                $key = (string)$key;
+                $list[$key] = $loaded[$key] ?? null;
+                if (null !== $fetched) {
+                    $fetched[$key] = $list[$key];
+                }
+            } else {
+                $list[$key] = $row;
+            }
+        }
+
+        return $list;
+    }
+
+    // ------------------------------------------------------------- writing
+
+    /**
+     * {@inheritdoc}
+     */
+    public function createRows(array $rows): array
+    {
+        $list = [];
+        foreach ($rows as $key => $row) {
+            $list[$key] = $this->saveRow('@@', (array)$row);
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function updateRows(array $rows): array
+    {
+        $list = [];
+        foreach ($rows as $key => $row) {
+            $key = (string)$key;
+            $list[$key] = $this->hasKey($key) ? $this->saveRow($key, (array)$row) : null;
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function replaceRows(array $rows): array
+    {
+        $list = [];
+        foreach ($rows as $key => $row) {
+            $list[$key] = $this->saveRow((string)$key, (array)$row);
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * The objects row and its values go in one transaction, then the media folder.
+     */
+    public function deleteRows(array $rows): array
+    {
+        $list = [];
+        foreach ($rows as $key => $row) {
+            $key = (string)$key;
+            if (!$this->hasKey($key)) {
+                $list[$key] = null;
+                continue;
+            }
+
+            $this->conn()->transaction(function (Connection $c) use ($key): void {
+                $c->execute("DELETE FROM {$this->valuesTable()} WHERE type = ? AND obj_key = ?", [$this->type, $key]);
+                $c->execute("DELETE FROM {$this->objectsTable()} WHERE type = ? AND obj_key = ?", [$this->type, $key]);
+            });
+
+            $media = $this->mediaFolderOf($key);
+            if ($media !== null && is_dir($media)) {
+                Folder::delete($media, true);
+            }
+
+            $list[$key] = $row;
+        }
+
+        return $list;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function copyRow(string $src, string $dst): bool
+    {
+        $dst = $this->normalizeKey($dst);
+        $this->assertKey($dst);
+        if ($this->hasKey($dst)) {
+            throw new RuntimeException("Cannot copy object: key '{$dst}' is already taken");
+        }
+        if (!$this->hasKey($src)) {
+            return false;
+        }
+
+        $now = time();
+        $this->conn()->transaction(function (Connection $c) use ($src, $dst, $now): void {
+            $c->execute(
+                "INSERT INTO {$this->objectsTable()} (type, obj_key, created_at, updated_at, data, index_json)
+                 SELECT type, ?, ?, ?, data, index_json FROM {$this->objectsTable()} WHERE type = ? AND obj_key = ?",
+                [$dst, $now, $now, $this->type, $src]
+            );
+            $this->rewriteValues($c, $dst);
+        });
+
+        $from = $this->mediaFolderOf($src);
+        $to = $this->mediaFolderOf($dst);
+        if ($from !== null && $to !== null && is_dir($from)) {
+            Folder::copy($from, $to);
+        }
+
+        return true;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function renameRow(string $src, string $dst): bool
+    {
+        if (!$this->hasKey($src)) {
+            return false;
+        }
+        $dst = $this->normalizeKey($dst);
+        if ($src === $dst) {
+            return true;
+        }
+        $this->assertKey($dst);
+        if ($this->hasKey($dst)) {
+            throw new RuntimeException("Cannot rename object '{$src}': key '{$dst}' is already taken");
+        }
+
+        $this->conn()->transaction(function (Connection $c) use ($src, $dst): void {
+            $c->execute("UPDATE {$this->objectsTable()} SET obj_key = ? WHERE type = ? AND obj_key = ?", [$dst, $this->type, $src]);
+            $c->execute("DELETE FROM {$this->valuesTable()} WHERE type = ? AND obj_key = ?", [$this->type, $src]);
+            $this->rewriteValues($c, $dst);
+        });
+
+        $from = $this->mediaFolderOf($src);
+        $to = $this->mediaFolderOf($dst);
+        if ($from !== null && $to !== null && is_dir($from)) {
+            Folder::move($from, $to);
+        }
+
+        return true;
+    }
+
+    // --------------------------------------------------------------- paths
+
+    /**
+     * Not filesystem based.
+     */
+    public function getStoragePath(?string $key = null): ?string
+    {
+        return null;
+    }
+
+    /**
+     * `{media_folder}/{key}`, or the media folder itself without a key. Null for a key that can't name a folder.
+     */
+    public function getMediaPath(?string $key = null): ?string
+    {
+        if (null === $key || $key === '') {
+            return $this->mediaBase();
+        }
+
+        return $this->mediaFolderOf($key);
+    }
+
+    // ---------------------------------------------------------- internals
+
+    /**
+     * Write the values rows and the index values of one object for every field the blueprint asks for, ready or not. Runs inside the caller's transaction.
+     *
+     * @param array<string, mixed> $data the row as it reads back
+     * @internal Used by {@see Reindexer}.
+     */
+    public function writeValues(Connection $c, string $key, array $data): ?string
+    {
+        $c->execute("DELETE FROM {$this->valuesTable()} WHERE type = ? AND obj_key = ?", [$this->type, $key]);
+
+        $rows = [];
+        foreach (QueryValues::rows($data, $this->queryFields, $this->booleanFields) as $row) {
+            $rows[] = [$this->type, $key, ...array_values($row)];
+        }
+        if ($rows) {
+            $c->insertMany($this->valuesTable(), ['type', 'obj_key', ...QueryValues::COLUMNS], $rows);
+        }
+
+        if (!$this->indexFields) {
+            return null;
+        }
+
+        return json_encode(IndexEntries::values($data, array_values($this->indexFields), $this->indexRelations), self::JSON_FLAGS);
+    }
+
+    /**
+     * Write the values of a stored object again from its row: after a rename or copy, since a key field (`key: slug`) reads back as the new key.
+     */
+    private function rewriteValues(Connection $c, string $key): void
+    {
+        $json = $c->fetchValue("SELECT data FROM {$this->objectsTable()} WHERE type = ? AND obj_key = ?", [$this->type, $key]);
+        $data = is_string($json) ? json_decode($json, true) : null;
+        $index = $this->writeValues($c, $key, $this->readBack($key, is_array($data) ? $data : []));
+        $c->execute("UPDATE {$this->objectsTable()} SET index_json = ? WHERE type = ? AND obj_key = ?", [$index, $this->type, $key]);
+    }
+
+    /**
+     * The row as it is stored and reads back (JSON round trip), with the key field put back as `readRows()` does, so values are computed from exactly what a later read returns.
+     *
+     * @param array<string, mixed> $stored
+     * @return array<string, mixed>
+     * @internal
+     */
+    public function readBack(string $key, array $stored): array
+    {
+        if ($this->keyField !== 'storage_key') {
+            $stored[$this->keyField] = $key;
+        }
+
+        return $stored;
+    }
+
+    /**
+     * Names of the tables, from the validated prefix.
+     *
+     * @internal
+     */
+    public function objectsTable(): string
+    {
+        return $this->db()->table('objects');
+    }
+
+    /**
+     * @internal
+     */
+    public function valuesTable(): string
+    {
+        return $this->db()->table('values');
+    }
+
+    /**
+     * The connection, with the schema in place and the stored values in step with the blueprint. Done once per storage, which is once per request.
+     */
+    protected function conn(): Connection
+    {
+        return $this->prepare(true);
+    }
+
+    private function prepare(bool $backfill): Connection
+    {
+        $db = $this->db();
+        if (!$this->ready) {
+            try {
+                $db->assertReady();
+            } catch (FlexDbException $e) {
+                throw new FlexDbException(sprintf('%s (flex type "%s")', $e->getMessage(), $this->type), 0, $e);
+            }
+            $this->ready = true;
+            $this->reindexer()->sync();
+            if ($backfill && $this->reindexSeconds > 0) {
+                $this->reindexer()->runFor($this->reindexSeconds);
+            }
+        }
+
+        return $db->connection();
+    }
+
+    /**
+     * Backfill pending fields without a time limit, as `bin/plugin flex-objects db reindex` does. With `$full` every object's values are rebuilt, while the fields that are ready stay usable.
+     *
+     * @param (callable(int $done, ?string $cursor): void)|null $afterBatch called after each committed batch
+     * @return bool whether everything is ready; false when another process holds the reindex lease
+     */
+    public function reindex(bool $full = false, ?callable $afterBatch = null): bool
+    {
+        $this->prepare(false);
+        if ($full) {
+            $this->reindexer()->restart();
+        }
+
+        return $this->reindexer()->runFor(null, $afterBatch);
+    }
+
+    protected function db(): FlexDb
+    {
+        if (null === $this->db) {
+            $db = Grav::instance()['flex_db'] ?? null;
+            if (!$db instanceof FlexDb) {
+                throw new FlexDbException('Flex: database storage needs the flex-objects plugin database service');
+            }
+            $this->db = $db;
+        }
+
+        return $this->db;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    protected function saveRow(string $key, array $row): array
+    {
+        if (isset($row[$this->keyField]) && is_scalar($row[$this->keyField])) {
+            $key = (string)$row[$this->keyField];
+        }
+        if (str_contains($key, '@@')) {
+            $key = $this->getNewKey();
+        }
+        $key = $this->normalizeKey($key);
+        $this->assertKey($key);
+
+        // A changed key renames (or copies) the stored object first, as the file storages do.
+        $oldKey = $row['__META']['storage_key'] ?? null;
+        if (is_string($oldKey) && $oldKey !== '' && $oldKey !== $key) {
+            if (!empty($row['__META']['copy'])) {
+                $this->copyRow($oldKey, $key);
+            } else {
+                $this->renameRow($oldKey, $key);
+            }
+        }
+
+        unset($row[$this->keyField], $row['__META'], $row['__ERROR']);
+
+        $json = json_encode($row, self::JSON_FLAGS);
+        /** @var array<string, mixed> $stored */
+        $stored = (array)json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        $data = $this->readBack($key, $stored);
+        $now = time();
+
+        // The objects row and its values change together. `created_at` is set on insert only.
+        $this->conn()->transaction(function (Connection $c) use ($key, $json, $data, $now): void {
+            $index = $this->writeValues($c, $key, $data);
+            $c->upsert(
+                $this->objectsTable(),
+                ['type' => $this->type, 'obj_key' => $key, 'created_at' => $now, 'updated_at' => $now, 'data' => $json, 'index_json' => $index],
+                ['type', 'obj_key'],
+                ['updated_at', 'data', 'index_json']
+            );
+        });
+
+        $result = $stored;
+        $result['__META'] = $this->getMetaData([$key])[$key] ?? ['storage_key' => $key, 'storage_timestamp' => $now];
+        $result['__META']['key'] = $key;
+
+        return $result;
+    }
+
+    protected function getNewKey(): string
+    {
+        do {
+            $key = $this->generateKey();
+        } while ($this->hasKey($key));
+
+        return $key;
+    }
+
+    /**
+     * The key may name a media folder and must fit the key column.
+     */
+    protected function assertKey(string $key): void
+    {
+        if (strlen($key) > self::KEY_MAX) {
+            throw new InvalidArgumentException(sprintf('Storage key is longer than %d bytes: "%s"', self::KEY_MAX, $key));
+        }
+        $this->assertValidKey($key);
+    }
+
+    /**
+     * An index entry: storage key and timestamp, plus the values of the ready index fields (every one, null when the object has none).
+     *
+     * @param array<string, mixed> $row
+     * @param list<string> $fields the ready index fields
+     * @return array<string, mixed>
+     */
+    private function entry(string $key, array $row, array $fields): array
+    {
+        $entry = ['storage_key' => $key, 'storage_timestamp' => (int)$row['updated_at']];
+
+        if (!$fields) {
+            return $entry;
+        }
+
+        $values = isset($row['index_json']) && is_string($row['index_json']) && $row['index_json'] !== ''
+            ? json_decode($row['index_json'], true)
+            : [];
+        $values = is_array($values) ? $values : [];
+
+        foreach ($fields as $field) {
+            if (!array_key_exists($field, $entry)) {
+                $entry[$field] = $values[$field] ?? null;
+            }
+        }
+
+        $unindexed = $values[FlexIndex::UNINDEXED] ?? null;
+        if (is_array($unindexed)) {
+            $unindexed = array_values(array_intersect($unindexed, $fields));
+            if ($unindexed) {
+                $entry[FlexIndex::UNINDEXED] = $unindexed;
+            }
+        }
+
+        return $entry;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function decodeRow(string $key, array $row): array
+    {
+        $data = json_decode((string)$row['data'], true);
+        if (!is_array($data)) {
+            $data = ['__ERROR' => 'Broken object row'];
+        }
+        $data = $this->readBack($key, $data);
+        $data['__META'] = [
+            'storage_key' => $key,
+            'storage_timestamp' => (int)$row['updated_at'],
+            'created_timestamp' => (int)$row['created_at'],
+        ];
+
+        return $data;
+    }
+
+    /**
+     * Keys as strings, without duplicates or keys that can't be stored.
+     *
+     * @param array<int|string, mixed> $keys
+     * @return list<string>
+     */
+    private function cleanKeys(array $keys): array
+    {
+        $list = [];
+        foreach ($keys as $key) {
+            if (!is_scalar($key)) {
+                continue;
+            }
+            $key = (string)$key;
+            if ($key !== '' && strlen($key) <= self::KEY_MAX && !str_contains($key, '@@')) {
+                $list[$key] = true;
+            }
+        }
+
+        return array_map('strval', array_keys($list));
+    }
+
+    private function mediaBase(): string
+    {
+        if (null === $this->mediaBase) {
+            $folder = $this->mediaFolder;
+            if (str_contains($folder, '://')) {
+                /** @var UniformResourceLocator $locator */
+                $locator = Grav::instance()['locator'];
+                $resolved = $locator->findResource($folder, true, true);
+                $folder = is_string($resolved) && $resolved !== '' ? $resolved : $folder;
+            } elseif (!str_starts_with($folder, '/') && !preg_match('#^[A-Za-z]:[\\\\/]#', $folder)) {
+                $folder = rtrim(GRAV_ROOT, '/') . '/' . $folder;
+            }
+            $this->mediaBase = rtrim($folder, '/');
+        }
+
+        return $this->mediaBase;
+    }
+
+    private function mediaFolderOf(string $key): ?string
+    {
+        if (strlen($key) > self::KEY_MAX || !$this->validateKey($key)) {
+            return null;
+        }
+
+        return $this->mediaBase() . '/' . $key;
+    }
+
+    private static function placeholders(int $count): string
+    {
+        return implode(', ', array_fill(0, $count, '?'));
+    }
+}

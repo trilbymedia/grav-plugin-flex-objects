@@ -15,6 +15,7 @@ use Grav\Events\PermissionsRegisterEvent;
 use Grav\Events\PluginsLoadedEvent;
 use Grav\Framework\Acl\PermissionsReader;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Framework\Flex\FlexForm;
 use Grav\Framework\Flex\Interfaces\FlexAuthorizeInterface;
 use Grav\Framework\Flex\Interfaces\FlexInterface;
@@ -26,6 +27,7 @@ use Grav\Plugin\FlexObjects\Controllers\ObjectController;
 use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\FlexFormAuthorizer;
 use Grav\Plugin\FlexObjects\FlexFormFactory;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use Grav\Plugin\Form\Forms;
 use Grav\Plugin\FlexObjects\Flex;
 use Psr\Http\Message\ServerRequestInterface;
@@ -169,6 +171,12 @@ class FlexObjectsPlugin extends Plugin
         // The database for database storage directories. A lazy service: the connection only
         // opens when a database directory is first used, so other sites never touch it.
         $this->grav['flex_db'] = static fn (Grav $grav): FlexDb => FlexDb::fromGrav($grav);
+
+        // `storage: database` in a blueprint or `data.storage: database` in site config. Registered before any
+        // directory is read, here rather than in onPluginsInitialized, which CLI commands never fire.
+        if (method_exists(FlexDirectoryConfig::class, 'registerStorageType')) {
+            FlexDirectoryConfig::registerStorageType('database', DatabaseStorage::class);
+        }
 
         // `onPluginsInitialized` is never fired in CLI, so subscribe here instead. CLI
         // commands that initialize themes need the same late re-registration as web
