@@ -59,6 +59,8 @@ class DatabaseStorageTest extends StorageTestCase
         $values = $db->connection()->fetchAll("SELECT field, pos, val_t, val_b FROM {$db->table('values')} WHERE obj_key = ? ORDER BY field, pos", ['ada']);
         self::assertSame([
             ['field' => 'enabled', 'pos' => -1, 'val_t' => '1', 'val_b' => 1],
+            // The object's own key, for key filters, search and the natural key order.
+            ['field' => 'key', 'pos' => -1, 'val_t' => 'ada', 'val_b' => null],
             ['field' => 'name', 'pos' => -1, 'val_t' => 'Ada', 'val_b' => null],
             ['field' => 'tags', 'pos' => -1, 'val_t' => null, 'val_b' => null],
             ['field' => 'tags', 'pos' => 0, 'val_t' => 'math', 'val_b' => null],
@@ -79,7 +81,7 @@ class DatabaseStorageTest extends StorageTestCase
 
         $db = $this->flexDb();
         $fields = array_column($db->connection()->fetchAll("SELECT DISTINCT field FROM {$db->table('values')} ORDER BY field"), 'field');
-        self::assertSame(['enabled', 'name', 'tags'], $fields);
+        self::assertSame(['enabled', 'key', 'name', 'tags'], $fields);
         foreach ($db->connection()->fetchAll("SELECT val_t, val_l FROM {$db->table('values')}") as $row) {
             foreach (['hunter2', '$2y$hash', 'OTPSEED', 'otpseed'] as $secret) {
                 self::assertNotSame($secret, $row['val_t']);
@@ -204,9 +206,19 @@ class DatabaseStorageTest extends StorageTestCase
     }
 
     #[Test]
-    public function the_storage_answers_no_query_yet(): void
+    public function the_storage_answers_queries_on_ready_fields_and_refuses_the_rest(): void
     {
-        self::assertNull($this->db()->query(new FlexStorageQuery([['field' => 'name', 'op' => 'eq', 'value' => 'Ada']])));
+        $storage = $this->db();
+        $storage->replaceRows(['ada' => ['name' => 'Ada'], 'bob' => ['name' => 'Bob'], 'cy' => ['name' => 'ada']]);
+
+        $result = $storage->query(new FlexStorageQuery([['field' => 'name', 'op' => 'eq', 'value' => 'Ada']], withTotal: true));
+        self::assertNotNull($result);
+        self::assertSame(['ada'], $result->keys);
+        self::assertSame(1, $result->total);
+        self::assertNull($storage->getQueryRefusal());
+
+        self::assertNull($storage->query(new FlexStorageQuery([['field' => 'unknown', 'op' => 'eq', 'value' => 'x']])));
+        self::assertStringContainsString('`unknown`', (string)$storage->getQueryRefusal());
     }
 
     #[Test]

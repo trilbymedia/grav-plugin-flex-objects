@@ -70,7 +70,8 @@ class ReindexTest extends StorageTestCase
     {
         $db = $this->flexDb();
         $counts = [];
-        foreach ($db->connection()->fetchAll("SELECT field, COUNT(*) AS n FROM {$db->table('values')} WHERE type = ? GROUP BY field ORDER BY field", ['things']) as $row) {
+        // The key rows (one per object, see QueryValues::keyRow()) don't depend on the blueprint.
+        foreach ($db->connection()->fetchAll("SELECT field, COUNT(*) AS n FROM {$db->table('values')} WHERE type = ? AND field <> 'key' GROUP BY field ORDER BY field", ['things']) as $row) {
             $counts[(string)$row['field']] = (int)$row['n'];
         }
 

@@ -591,11 +591,15 @@ class FlexApiControllerFieldAccessTest extends TestCase
             self::assertSame([], $this->sorted, $field);
         }
 
-        // The directory's own order is the author's: a field that is not a list column still sorts a list-only caller.
+        // The directory's own order is the author's: a field that is not a list column still sorts a list-only caller,
+        // by value, as a sort the request names would.
         $this->config['admin.list.options'] = ['order' => ['by' => 'status', 'dir' => 'desc']];
+        $this->rows = [['key' => 'a', 'status' => 'open'], ['key' => 'b', 'status' => 'closed'], ['key' => 'c', 'status' => 'open']];
         $this->sorted = [];
+        $this->selected = null;
         $this->view([], false);
-        self::assertSame([['status' => 'desc']], $this->sorted);
+        self::assertSame([], $this->sorted);
+        self::assertSame(['a', 'c', 'b'], $this->selected);
     }
 
     #[Test]

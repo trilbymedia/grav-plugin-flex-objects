@@ -172,7 +172,7 @@ class BuilderSite
             return null;
         }
         try {
-            return $found['directory']->getIndex()->count();
+            return \Grav\Plugin\FlexObjects\Storage\DirectoryStats::count($found['directory']);
         } catch (Throwable) {
             return null;
         }

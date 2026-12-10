@@ -115,7 +115,7 @@ class QueryValuesTest extends TestCase
     public function a_scalar_stores_one_own_row_with_item_and_sort_columns(): void
     {
         self::assertSame(
-            [['field' => 'f', 'pos' => -1, 'val_t' => '42', 'val_b' => null, 'val_n' => 42.0, 'val_l' => '42', 'sort_rank' => 2, 'sort_n' => null, 'sort_s' => str_repeat('0', 18) . '42']],
+            [['field' => 'f', 'pos' => -1, 'val_t' => '42', 'val_b' => null, 'val_n' => 42.0, 'val_l' => '42', 'sort_rank' => 2, 'sort_n' => null, 'sort_s' => '100242']],
             self::rowsOf('42')
         );
     }
@@ -232,9 +232,9 @@ class QueryValuesTest extends TestCase
         yield 'true' => [true, ['sort_rank' => 1, 'sort_n' => 1.0, 'sort_s' => null]];
         yield 'false' => [false, ['sort_rank' => 1, 'sort_n' => 0.0, 'sort_s' => null]];
         yield 'empty string' => ['', ['sort_rank' => 2, 'sort_n' => null, 'sort_s' => '']];
-        yield 'text' => ['Item 9', ['sort_rank' => 2, 'sort_n' => null, 'sort_s' => 'item ' . str_repeat('0', 19) . '9']];
+        yield 'text' => ['Item 9', ['sort_rank' => 2, 'sort_n' => null, 'sort_s' => 'ITEM10019']];
         // A numeric string is a string to the scan's sort too.
-        yield 'numeric string' => ['10', ['sort_rank' => 2, 'sort_n' => null, 'sort_s' => str_repeat('0', 18) . '10']];
+        yield 'numeric string' => ['10', ['sort_rank' => 2, 'sort_n' => null, 'sort_s' => '100210']];
     }
 
     #[Test]
@@ -247,20 +247,51 @@ class QueryValuesTest extends TestCase
     #[Test]
     public function the_natural_key_orders_like_strnatcasecmp_for_plain_text(): void
     {
-        $values = ['item 10', 'Item 9', 'item 1', 'apple', 'Banana', 'banana 2', 'item 100', 'z'];
+        $values = ['item 10', 'Item 9', 'item 1', 'apple', 'Banana', 'banana 2', 'item 100', 'z', 'a_b', 'aB', 'x09', 'x1', '007', '7 ', ' 7'];
         $natural = $values;
-        usort($natural, 'strnatcasecmp');
+        usort($natural, static fn (string $a, string $b): int => strnatcasecmp($a, $b) ?: strcmp($a, $b));
         $byKey = $values;
-        usort($byKey, static fn (string $a, string $b): int => strcmp(QueryValues::naturalKey($a), QueryValues::naturalKey($b)));
+        usort($byKey, static fn (string $a, string $b): int => strcmp(QueryValues::naturalKey($a), QueryValues::naturalKey($b)) ?: strcmp($a, $b));
 
         self::assertSame($natural, $byKey);
     }
 
+    /**
+     * Every pair of short strings over an alphabet of the characters `strnatcmp()` treats specially (digits, zeros, whitespace, case, characters between `Z` and `a`, non-ASCII) compares the same way by key as with `strnatcasecmp()`.
+     */
     #[Test]
-    public function the_natural_key_keeps_long_digit_runs_and_cuts_at_191_bytes_on_a_character_boundary(): void
+    public function the_natural_key_compares_every_pair_as_strnatcasecmp_does(): void
     {
-        $digits = str_repeat('7', 25);
-        self::assertSame($digits, QueryValues::naturalKey($digits));
+        $alphabet = ['0', '0', '1', '2', '5', '9', 'a', 'A', 'b', 'Z', '_', '-', ' ', "\t", 'é', '/', '.'];
+        mt_srand(20261210);
+        $wrong = [];
+        for ($n = 0; $n < 20000; $n++) {
+            $a = '';
+            $b = '';
+            for ($i = mt_rand(0, 8); $i > 0; $i--) {
+                $a .= $alphabet[mt_rand(0, count($alphabet) - 1)];
+            }
+            for ($i = mt_rand(0, 8); $i > 0; $i--) {
+                $b .= $alphabet[mt_rand(0, count($alphabet) - 1)];
+            }
+            if ((strnatcasecmp($a, $b) <=> 0) !== (strcmp(QueryValues::naturalKey($a), QueryValues::naturalKey($b)) <=> 0)) {
+                $wrong[] = [$a, $b];
+            }
+        }
+
+        self::assertSame([], array_slice($wrong, 0, 5));
+    }
+
+    #[Test]
+    public function the_natural_key_encodes_digit_runs_and_cuts_at_191_bytes_on_a_character_boundary(): void
+    {
+        // A run that doesn't start with a zero: `1`, its length, the digits; one that does: the digits and `/`.
+        self::assertSame('1025' . str_repeat('7', 25), QueryValues::naturalKey(str_repeat('7', 25)));
+        self::assertSame('X09/', QueryValues::naturalKey('x09'));
+        // Zeros at the very start are skipped, whitespace too, except right after a run and once at the end.
+        self::assertSame('1001' . '7', QueryValues::naturalKey('007'));
+        self::assertSame('A' . "\x01", QueryValues::naturalKey(' a  '));
+        self::assertSame('10011 X', QueryValues::naturalKey('1  x'));
 
         $key = QueryValues::naturalKey(str_repeat('é', 100));
         self::assertLessThanOrEqual(191, strlen($key));

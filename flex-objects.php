@@ -1173,7 +1173,7 @@ class FlexObjectsPlugin extends Plugin
             // site's publish filter does not apply.
             $count = null;
             try {
-                $count = $directory->getIndex()->count();
+                $count = \Grav\Plugin\FlexObjects\Storage\DirectoryStats::count($directory);
             } catch (\Exception $e) {
                 // Non-critical
             }

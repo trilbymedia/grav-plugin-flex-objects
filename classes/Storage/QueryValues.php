@@ -12,6 +12,7 @@ use function array_key_exists;
 use function in_array;
 use function is_array;
 use function is_bool;
+use function is_finite;
 use function is_float;
 use function is_int;
 use function is_numeric;
@@ -28,7 +29,10 @@ use function strlen;
 final class QueryValues
 {
     /** Bump when the rows computed for the same data change, so every directory rebuilds its values. */
-    public const VERSION = 1;
+    public const VERSION = 2;
+
+    /** Field name of the row every object gets for its own key: `key` is never a data query field (see {@see KEY_NAMES}). */
+    public const KEY_FIELD = 'key';
 
     /** Longest `val_t` and `sort_s`, in bytes: the `VARCHAR(191)` columns. */
     public const TEXT_MAX = 191;
@@ -42,7 +46,10 @@ final class QueryValues
     /** Field types whose children live inside the field's own value: nothing under them is a query field. */
     private const CONTAINER_VALUE_TYPES = ['list', 'array'];
 
-    private const NUMBER_PAD = 20;
+    /** Natural keys: what ends a digit run that starts with a zero, and what trailing whitespace becomes. */
+    private const ZERO_RUN_END = '/';
+    private const TRAILING_SPACE = "\x01";
+    private const SPACES = " \t\n\x0B\f\r";
 
     /**
      * The value rows of one object.
@@ -148,18 +155,88 @@ final class QueryValues
     }
 
     /**
-     * A key whose byte order is close to `strnatcasecmp()`: lower case, every run of digits left-padded with zeros to 20 digits (longer runs kept), cut to 191 bytes without splitting a character.
+     * The row of an object's own key: `from`/`to`, `contains` and the search test the key as they test a text field, and the natural form gives the order the in-memory index keeps (`ksort(SORT_NATURAL | SORT_FLAG_CASE)`).
+     *
+     * @return array{field: string, pos: int, val_t: ?string, val_b: ?int, val_n: ?float, val_l: ?string, sort_rank: int, sort_n: ?float, sort_s: ?string}
+     */
+    public static function keyRow(string $key): array
+    {
+        return ['field' => self::KEY_FIELD, 'pos' => -1] + self::item($key, false) + self::sort($key);
+    }
+
+    /**
+     * A key whose byte order is the order of `strnatcasecmp()`, which the list sort and the index use for text:
+     *
+     * - zeros at the very start that come before another digit are dropped, as `strnatcmp` skips them;
+     * - a run of digits that starts with a zero is compared digit by digit (`strnatcmp`'s "fractional" rule): the run itself, then `/`, which sorts below every digit;
+     * - any other run of digits compares by length, then by value: `1`, its length in three digits, then the digits;
+     * - whitespace is skipped, except the first whitespace character right after a run of digits, which `strnatcmp` compares as it is, and whitespace at the end, which counts once, below every other character;
+     * - ASCII letters are upper-cased (`strnatcasecmp` folds with `toupper()`), every other byte is kept.
+     *
+     * Two values whose keys are equal compare equal; the list sort then orders them by object key, as the database does. Cut to 191 bytes without splitting a character, so very long values compare by their start only. Control characters below the space are the one other case it doesn't follow.
      */
     public static function naturalKey(string $value): string
     {
-        $key = mb_strtolower($value);
-        $key = (string)preg_replace_callback(
-            '/\d+/',
-            static fn (array $m): string => str_pad($m[0], self::NUMBER_PAD, '0', STR_PAD_LEFT),
-            $key
-        );
+        if ($value === '') {
+            return '';
+        }
+
+        $text = (string)preg_replace('/^0+(?=[0-9])/', '', $value);
+        $length = strlen($text);
+        $key = '';
+        $afterRun = false;
+        $i = 0;
+        while ($i < $length) {
+            $char = $text[$i];
+            if ($char >= '0' && $char <= '9') {
+                $end = $i;
+                while ($end < $length && $text[$end] >= '0' && $text[$end] <= '9') {
+                    $end++;
+                }
+                $run = substr($text, $i, $end - $i);
+                $key .= $run[0] === '0' ? $run . self::ZERO_RUN_END : '1' . sprintf('%03d', strlen($run)) . $run;
+                $i = $end;
+                $afterRun = true;
+                continue;
+            }
+
+            if (str_contains(self::SPACES, $char)) {
+                if ($afterRun) {
+                    $key .= $char;
+                    $afterRun = false;
+                    $i++;
+                    continue;
+                }
+                $end = $i;
+                while ($end < $length && str_contains(self::SPACES, $text[$end])) {
+                    $end++;
+                }
+                if ($end >= $length) {
+                    $key .= self::TRAILING_SPACE;
+                    break;
+                }
+                $i = $end;
+                continue;
+            }
+
+            $key .= $char >= 'a' && $char <= 'z' ? chr(ord($char) - 32) : $char;
+            $afterRun = false;
+            $i++;
+        }
 
         return strlen($key) > self::TEXT_MAX ? mb_strcut($key, 0, self::TEXT_MAX, 'UTF-8') : $key;
+    }
+
+    /**
+     * A number as SQL gets it: bound values are strings, and PHP's own float to string conversion keeps only 14 digits, so the shortest form that reads back as the same float.
+     */
+    public static function numberText(?float $value): ?string
+    {
+        if ($value === null || !is_finite($value)) {
+            return null;
+        }
+
+        return var_export($value, true);
     }
 
     /**

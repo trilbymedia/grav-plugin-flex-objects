@@ -6,7 +6,9 @@ namespace Grav\Plugin\FlexObjects\Storage;
 
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
+use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexIndex;
+use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\FlexStorageQuery;
 use Grav\Framework\Flex\FlexStorageResult;
 use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
@@ -19,6 +21,7 @@ use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use RuntimeException;
 use function array_chunk;
 use function array_fill;
+use function array_slice;
 use function array_key_exists;
 use function count;
 use function implode;
@@ -63,6 +66,9 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     private float $reindexSeconds;
     private int $reindexBatch;
     private bool $ready = false;
+    private ?string $queryRefusal = null;
+    private int $queryCalls = 0;
+    private int $existingKeysCalls = 0;
 
     /**
      * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder`, `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), and from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`. Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
@@ -168,7 +174,7 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     }
 
     /**
-     * Every field the values and the index entries are written for, with what it is: `q` query field, `b` compared as a boolean, `i` index field, `r0`/`r1` single or multiple relation. A field whose description changes is rebuilt.
+     * Every field the values and the index entries are written for, with what it is: `q` query field, `b` compared as a boolean, `r` its values read as relation keys, `i` index field, `r0`/`r1` single or multiple relation, `k` the row of the object's own key; each prefixed with the {@see QueryValues::VERSION}. A field whose description changes is rebuilt.
      *
      * @return array<string, string>
      */
@@ -176,10 +182,16 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     {
         $list = [];
         foreach ($this->queryFields as $field) {
-            $list[$field] = 'q' . (in_array($field, $this->booleanFields, true) ? 'b' : '');
+            $list[$field] = 'q' . (in_array($field, $this->booleanFields, true) ? 'b' : '') . (isset($this->indexRelations[$field]) ? 'r' : '');
         }
         foreach ($this->indexFields as $field) {
             $list[$field] = ($list[$field] ?? '') . 'i' . (isset($this->indexRelations[$field]) ? ($this->indexRelations[$field] ? 'r1' : 'r0') : '');
+        }
+        // The row of each object's own key (natural order, key filters and search), see QueryValues::keyRow().
+        $list[QueryValues::KEY_FIELD] = 'k';
+        // A new version of the computed values rebuilds every field.
+        foreach ($list as $field => $signature) {
+            $list[$field] = 'v' . QueryValues::VERSION . $signature;
         }
         ksort($list, SORT_STRING);
 
@@ -222,11 +234,66 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     /**
      * {@inheritdoc}
      *
-     * Push-down comes with the query compiler; until then every query falls back to the in-memory path.
+     * Compiled by {@see QueryCompiler} from the query fields whose values are in place; anything else (a field still being backfilled, a value too long for the columns, a case-sensitive search...) returns null, and {@see getQueryRefusal()} says why.
      */
     public function query(FlexStorageQuery $query): ?FlexStorageResult
     {
-        return null;
+        $this->queryCalls++;
+        $c = $this->conn();
+        $ready = $this->reindexer()->readyFields();
+        $compiler = new QueryCompiler(
+            $c->dialect()->name(),
+            $this->objectsTable(),
+            $this->valuesTable(),
+            $this->type,
+            $this->getQueryFields(),
+            isset($ready[QueryValues::KEY_FIELD]),
+            array_map('boolval', $this->indexRelations),
+            max(100, $c->dialect()->maxBindParameters($c->pdo()) - 10),
+        );
+
+        $compiled = $compiler->compile($query);
+        $this->queryRefusal = $compiler->reason();
+        if ($compiled === null) {
+            return null;
+        }
+
+        $keys = [];
+        $total = null;
+        foreach ($c->fetchAll($compiled['sql'], $compiled['params']) as $row) {
+            $keys[] = (string)$row['obj_key'];
+            $total ??= isset($row['flex_total']) ? (int)$row['flex_total'] : null;
+        }
+        if ($compiled['total'] === 'rows') {
+            $total = count($keys);
+        } elseif ($compiled['total'] === 'window' && $total === null) {
+            // A page past the last match has no rows to carry the total.
+            $total = (int)$c->fetchValue((string)$compiled['count'], $compiled['countParams']);
+        }
+        if ($compiled['slice'] !== null) {
+            $keys = array_slice($keys, $compiled['slice'][0], $compiled['slice'][1]);
+        }
+
+        return new FlexStorageResult($keys, $total);
+    }
+
+    /**
+     * Why the last {@see query()} returned null, naming the field when one caused it; null after an answered query.
+     */
+    public function getQueryRefusal(): ?string
+    {
+        return $this->queryRefusal;
+    }
+
+    /**
+     * Calls to {@see query()} and {@see getExistingKeys()} on this storage, for tests and timings.
+     *
+     * @return array{query: int, existing_keys: int}
+     * @internal
+     */
+    public function getCallCounts(): array
+    {
+        return ['query' => $this->queryCalls, 'existing_keys' => $this->existingKeysCalls];
     }
 
     // ------------------------------------------------------------- reading
@@ -236,13 +303,18 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
      */
     public function getExistingKeys(): array
     {
+        $this->existingKeysCalls++;
         $c = $this->conn();
         $fields = $this->getIndexFields();
         $list = [];
-        foreach ($c->fetchAll("SELECT obj_key, updated_at, index_json FROM {$this->objectsTable()} WHERE type = ? ORDER BY obj_key", [$this->type]) as $row) {
+        foreach ($c->fetchAll("SELECT obj_key, updated_at, index_json FROM {$this->objectsTable()} WHERE type = ?", [$this->type]) as $row) {
             $key = (string)$row['obj_key'];
             $list[$key] = $this->entry($key, $row, $fields);
         }
+
+        // The order of a file directory's index (natural, case-insensitive), keys that compare equal in byte order: the order query() gives.
+        ksort($list, SORT_STRING);
+        ksort($list, SORT_NATURAL | SORT_FLAG_CASE);
 
         return $list;
     }
@@ -555,8 +627,19 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     {
         $c->execute("DELETE FROM {$this->valuesTable()} WHERE type = ? AND obj_key = ?", [$this->type, $key]);
 
+        // A relation field is compared as the index keeps it (string keys; a comma-separated string is a list), as the list endpoint reads it.
+        $values = $data;
+        foreach ($this->indexRelations as $field => $multiple) {
+            if (in_array($field, $this->queryFields, true)) {
+                Utils::setDotNotation($values, $field, FlexRelation::indexValue(Utils::getDotNotation($data, $field), (bool)$multiple));
+            }
+        }
+
         $rows = [];
-        foreach (QueryValues::rows($data, $this->queryFields, $this->booleanFields) as $row) {
+        foreach ([...QueryValues::rows($values, $this->queryFields, $this->booleanFields), QueryValues::keyRow($key)] as $row) {
+            // Numbers as exact text: a bound float would keep only 14 digits.
+            $row['val_n'] = QueryValues::numberText($row['val_n']);
+            $row['sort_n'] = QueryValues::numberText($row['sort_n']);
             $rows[] = [$this->type, $key, ...array_values($row)];
         }
         if ($rows) {

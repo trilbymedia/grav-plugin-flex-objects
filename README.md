@@ -257,6 +257,18 @@ Every object carries its label in `__label` and, in `__related`, the key and lab
 
 Filters are sent as `filters[field]=value` for an exact match, `filters[field][]=a&filters[field][]=b` for any of several values, and `filters[field][from]`, `filters[field][to]` or `filters[field][contains]` for ranges and text matches. Dates in `from` and `to` take any date format PHP understands, and a date-only `to` includes the whole day. Fields that aren't in the blueprint are ignored. A relation field filters by key, and `filters[author][in]=tolkien,herbert` matches any of several.
 
+## Lists on Database Storage
+
+On a directory with database storage, the list, its count, the export, `/related` lists and the delete check are answered by the database: one query finds the page of keys and the total, and only the objects of that page are loaded. Filters, search, sort and pages give the same objects in the same order as with file storage, with the same field and permission checks before anything reaches the database. A request the database can't answer exactly (a case-sensitive search, a sort by a multiple relation, `updated_timestamp` or `created_timestamp`, or a field whose stored values are still being filled in) is answered the way file storage answers it, with the conditions the database can answer narrowing the objects first. A directory of 100,000 objects on SQLite serves a filtered, searched and sorted page in about 80 ms.
+
+Known differences from file storage, all in rare values:
+
+- Text matching (`contains` and search) compares lower-case text, where file storage folds case: `ſ` (long s) doesn't match `s`, and `İ` matches `i` followed by a combining dot.
+- Text that agrees for its first 191 bytes sorts by key after that.
+- Integers beyond 2^53 sort as floating-point numbers, so two that differ only past that precision sort by key.
+- Relative dates (`yesterday noon`) and dates without a time zone are read when the object is saved, in the site's time zone at that moment. After changing the site time zone, run `bin/plugin flex-objects db reindex <type> --full`.
+- Values are read from the stored data, not from a custom object class's `getFormValue()`.
+
 ## Admin2 Nested Detail Rows
 
 Admin2 can render an expandable child Flex table for a parent list row when the parent type exposes `config.admin.list.detail` metadata. This is useful for Flex-to-Flex relations such as users to payments.

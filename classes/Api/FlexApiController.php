@@ -11,8 +11,10 @@ use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexIndex;
 use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\FlexRestrictException;
+use Grav\Framework\Flex\FlexStorageQuery;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Plugin\Api\Controllers\AbstractApiController;
 use Grav\Plugin\Api\Controllers\HandlesMediaUploads;
 use Grav\Plugin\Api\Controllers\TranslatesAdminLabels;
@@ -298,11 +300,9 @@ class FlexApiController extends AbstractApiController
         $count = null;
         $updated = null;
         try {
-            // The index, like /count: no object is loaded and the site's publish filter does not apply.
-            $index = $directory->getIndex();
-            $count = $index->count();
-            $timestamps = array_filter($index->getTimestamps(), 'is_numeric');
-            $updated = $timestamps ? (int) max($timestamps) : null;
+            // The index, like /count (one COUNT(*) for a database directory): no object is loaded and the site's
+            // publish filter does not apply.
+            ['count' => $count, 'updated' => $updated] = \Grav\Plugin\FlexObjects\Storage\DirectoryStats::of($directory);
         } catch (\Throwable $e) {
             // Non-critical: a broken storage is reported by the doctor.
         }
@@ -414,7 +414,7 @@ class FlexApiController extends AbstractApiController
         $this->requireFlexPermission($request, $directory, 'list');
 
         try {
-            $count = $directory->getIndex()->count();
+            $count = \Grav\Plugin\FlexObjects\Storage\DirectoryStats::count($directory);
         } catch (\Throwable $e) {
             $count = 0;
         }
@@ -728,12 +728,17 @@ class FlexApiController extends AbstractApiController
 
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
         $access = $this->fieldInfo($directory, $request)['access'];
-        $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead, $scope);
+        $total = null;
+        $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead, $scope, $pagination, $total);
 
-        $total = $collection->count();
-
-        // Slice for pagination
-        $objects = $collection->slice($pagination['offset'], $pagination['limit']);
+        if ($total === null) {
+            $total = $collection->count();
+            // Slice for pagination
+            $objects = $collection->slice($pagination['offset'], $pagination['limit']);
+        } else {
+            // The storage answered with the page itself and the number of matches.
+            $objects = $collection->slice(0, null);
+        }
 
         // Columns: the configured list fields, or the ones the client chose with `fields=a,b,c`.
         $columns = $this->requestedListColumns($directory, $request->getQueryParams(), $request)
@@ -814,11 +819,18 @@ class FlexApiController extends AbstractApiController
      * list), `filter` adds exact matches the request can not override, and `keep_order` keeps the order of the keys
      * unless the request sorts.
      *
+     * A directory whose storage answers queries itself (database storage) gets the whole view as one query built
+     * from the filters, search fields and sort checked here, nothing else ({@see pushDown()}); with `$page` it
+     * returns that page only and sets `$total` to the number of matches. When the storage can't answer every part,
+     * the parts it can answer narrow the keys first and the rest runs here, with the same result.
+     *
      * @param array<string, mixed> $query
      * @param bool $mayRead The caller has `read`; without it filters and sort are limited to the list columns.
      * @param array{keys?: list<string>, filter?: array<string, string>, keep_order?: bool} $scope
+     * @param array{offset: int, limit: int}|null $page
+     * @param int|null $total set when the result is already the page
      */
-    private function viewCollection(FlexDirectory $directory, array $query, FieldAccess $access, bool $mayRead, array $scope = []): FlexCollectionInterface
+    private function viewCollection(FlexDirectory $directory, array $query, FieldAccess $access, bool $mayRead, array $scope = [], ?array $page = null, ?int &$total = null): FlexCollectionInterface
     {
         $listOptions = $directory->getConfig('admin.list.options') ?? [];
 
@@ -836,23 +848,49 @@ class FlexApiController extends AbstractApiController
             $sortField = null;
         }
         $sortOrder = strtolower(is_string($query['order'] ?? null) ? $query['order'] : '');
-        $byValue = $sortField !== null && !in_array($sortField, FieldAccess::SORT_PROPERTIES, true);
         $keepOrder = !empty($scope['keep_order']) && $sortField === null;
         if ($sortField === null && !$keepOrder && !empty($listOptions['order']['by']) && !$access->isBlocked((string) $listOptions['order']['by'])) {
             $sortField = (string) $listOptions['order']['by'];
             $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
+            // A multiple relation as the default order has no order of its own either.
+            if (($this->relationFields($directory)[$sortField] ?? null)?->multiple) {
+                $sortField = null;
+            }
         }
         if (!in_array($sortOrder, ['asc', 'desc'], true)) {
             $sortOrder = 'asc';
         }
+        // A data field is sorted by value whether the request or the directory's default names it, so the default
+        // order and a click on the same column agree; the storage properties sort as the collection does.
+        $byValue = $sortField !== null && !in_array($sortField, FieldAccess::SORT_PROPERTIES, true);
 
         $keys = array_key_exists('keys', $scope) ? $scope['keys'] : $this->parseKeys($query['keys'] ?? null);
-        $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
 
         $filters = $this->knownFilters($access, ListFilters::parse($query['filters'] ?? []), $mayRead);
         foreach ($scope['filter'] ?? [] as $field => $value) {
             $filters[$field] = ['eq' => $value];
         }
+
+        $properties = is_string($search) && $search !== '' ? $this->searchProperties($directory, $access, $mayRead) : [];
+
+        if ($this->hasQueryableStorage($directory)) {
+            $orderBy = $sortField !== null ? [$sortField => $sortOrder] : [];
+            $pushed = $this->pushDown($directory, $filters, is_string($search) ? $search : null, $properties, $orderBy, $keys, $page);
+            if ($pushed['index'] !== null) {
+                if ($page !== null) {
+                    $total = $pushed['index']->getQueryTotal();
+                }
+
+                return $pushed['index'];
+            }
+            // Narrowed by the conditions the storage could answer: the rest runs on those keys only.
+            if ($pushed['keys'] !== null) {
+                $keys = $pushed['keys'];
+                $filters = $pushed['filters'];
+            }
+        }
+
+        $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
 
         $indexed = $this->indexedFields($directory, $collection);
         $byIndex = array_intersect_key($filters, array_flip($indexed));
@@ -865,11 +903,8 @@ class FlexApiController extends AbstractApiController
         }
 
         // Search the directory's search fields the caller may read; with none of those left there is no search.
-        if (is_string($search) && $search !== '') {
-            $properties = $this->searchProperties($directory, $access, $mayRead);
-            if ($properties !== []) {
-                $collection = $collection->search($search, $properties);
-            }
+        if (is_string($search) && $search !== '' && $properties !== []) {
+            $collection = $collection->search($search, $properties);
         }
 
         // A field the caller chose is sorted by the value filters see, an array counting as empty; the directory's
@@ -877,10 +912,137 @@ class FlexApiController extends AbstractApiController
         if ($byValue) {
             $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder, $collection instanceof FlexIndex && in_array($sortField, $indexed, true), $this->relationFields($directory)[(string) $sortField] ?? null);
         } elseif (is_string($sortField) && $sortField !== '') {
+            // The storage properties are read from the index: loaded objects don't give `storage_timestamp` to the
+            // collection's sort, which then left a filtered list in key order.
+            if (!$collection instanceof FlexIndex && method_exists($collection, 'getIndex')) {
+                $index = $collection->getIndex();
+                $collection = $index instanceof FlexIndex ? $index : $collection;
+            }
             $collection = $collection->sort([$sortField => $sortOrder]);
         }
 
         return $collection;
+    }
+
+    /**
+     * Whether the directory's storage answers queries itself. Asked of the configured class, so a file directory
+     * never builds anything here.
+     */
+    private function hasQueryableStorage(FlexDirectory $directory): bool
+    {
+        if (!method_exists($directory, 'queryIndex')) {
+            return false;
+        }
+        $class = $directory->getConfig('data.storage.class');
+
+        return is_string($class) && is_a($class, FlexQueryableStorageInterface::class, true);
+    }
+
+    /**
+     * Ask the storage for the view: the filters, the search and the sort {@see viewCollection()} checked, the keys
+     * and the page. Every field in the query comes from those checks, nothing from the request directly.
+     *
+     * Returns the index of the result (the page, with the number of matches, when `$page` is given), or when the
+     * storage can't answer it all, the keys matching the filters it can answer (in the view's order) and the filters
+     * left over, for the in-memory path to finish. Both null: nothing could be answered.
+     *
+     * @param array<string, array<string, mixed>> $filters
+     * @param list<string> $searchFields
+     * @param array<string, string> $orderBy
+     * @param list<string>|null $keys
+     * @param array{offset: int, limit: int}|null $page
+     * @return array{index: FlexIndex|null, keys: list<string>|null, filters: array<string, array<string, mixed>>}
+     */
+    private function pushDown(FlexDirectory $directory, array $filters, ?string $search, array $searchFields, array $orderBy, ?array $keys, ?array $page): array
+    {
+        $none = ['index' => null, 'keys' => null, 'filters' => $filters];
+        $conditions = [];
+        foreach ($filters as $field => $operators) {
+            $conditions[(string) $field] = $this->storageConditions((string) $field, $operators);
+        }
+
+        $searchOptions = (array) ($directory->getConfig('data.search.options') ?? []);
+        $all = array_merge([], ...array_values($conditions));
+        $query = new FlexStorageQuery(
+            conditions: $all,
+            search: $searchFields !== [] && $search !== null && $search !== '' ? $search : null,
+            searchFields: $search !== null && $search !== '' ? $searchFields : [],
+            searchOptions: $searchOptions,
+            orderBy: $orderBy,
+            offset: $page['offset'] ?? 0,
+            limit: $page['limit'] ?? null,
+            keys: $keys,
+            withTotal: $page !== null,
+        );
+
+        try {
+            $index = $directory->queryIndex($query);
+        } catch (\Throwable $e) {
+            $this->debugMessage($directory, 'the storage query failed: ' . $e->getMessage());
+
+            return $none;
+        }
+        if ($index instanceof FlexIndex) {
+            return ['index' => $index, 'keys' => null, 'filters' => $filters];
+        }
+
+        $storage = $directory->getStorage();
+        $this->debugMessage($directory, method_exists($storage, 'getQueryRefusal') ? (string) $storage->getQueryRefusal() : 'not answered');
+
+        // The conditions the storage can answer narrow the keys; the search, the sort and the rest run in memory.
+        $answerable = [];
+        $rest = [];
+        foreach ($conditions as $field => $list) {
+            $probe = new FlexStorageQuery(conditions: $list, limit: 0);
+            if ($list !== [] && $directory->queryIndex($probe) !== null) {
+                $answerable = [...$answerable, ...$list];
+            } else {
+                $rest[$field] = $filters[$field];
+            }
+        }
+        if ($answerable === []) {
+            return $none;
+        }
+
+        $narrowed = $directory->queryIndex(new FlexStorageQuery(conditions: $answerable, keys: $keys));
+        if ($narrowed === null) {
+            return $none;
+        }
+
+        return ['index' => null, 'keys' => array_map('strval', $narrowed->getKeys()), 'filters' => $rest];
+    }
+
+    /**
+     * The conditions of one filter field as a {@see FlexStorageQuery} takes them.
+     *
+     * @param array<string, mixed> $operators
+     * @return list<array{field: string, op: string, value: string|list<string>}>
+     */
+    private function storageConditions(string $field, array $operators): array
+    {
+        $list = [];
+        foreach ($operators as $op => $value) {
+            $op = (string) $op;
+            if ($op === 'in') {
+                $list[] = ['field' => $field, 'op' => 'in', 'value' => array_values(array_map('strval', (array) $value))];
+            } elseif (is_scalar($value)) {
+                $list[] = ['field' => $field, 'op' => $op, 'value' => (string) $value];
+            }
+        }
+
+        return $list;
+    }
+
+    private function debugMessage(FlexDirectory $directory, string $reason): void
+    {
+        try {
+            $debugger = $this->grav['debugger'] ?? null;
+            if (is_object($debugger) && method_exists($debugger, 'addMessage')) {
+                $debugger->addMessage(sprintf('Flex %s: list not answered by the storage (%s), using the index', $directory->getFlexType(), $reason));
+            }
+        } catch (\Throwable $e) {
+            // Debugging only.
+        }
     }
 
     /**
