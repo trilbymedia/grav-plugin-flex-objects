@@ -365,6 +365,24 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
+     * GET /flex-objects/{type}/count: the number of objects, read from the directory index. Admin2 uses it as the
+     * sidebar item's `badgeEndpoint`, so the count refreshes without reloading the sidebar.
+     */
+    public function count(ServerRequestInterface $request): ResponseInterface
+    {
+        $directory = $this->resolveDirectory($this->getRouteParam($request, 'type'));
+        $this->requireFlexPermission($request, $directory, 'list');
+
+        try {
+            $count = $directory->getIndex()->count();
+        } catch (\Throwable $e) {
+            $count = 0;
+        }
+
+        return ApiResponse::create(['count' => $count]);
+    }
+
+    /**
      * GET /flex-objects/{type}/metadata — Get one directory's Admin Next metadata.
      *
      * Unlike GET /flex-objects this endpoint also serves built-in directories
@@ -507,10 +525,12 @@ class FlexApiController extends AbstractApiController
         // Slice for pagination
         $objects = $collection->slice($pagination['offset'], $pagination['limit']);
 
-        // Get list field names from config
-        $listFields = array_keys($directory->getConfig('admin.list.fields') ?? []);
+        // Columns: the configured list fields, or the ones the client chose with `fields=a,b,c`.
+        $columns = $this->requestedListColumns($directory, $request->getQueryParams())
+            ?? (array) ($directory->getConfig('admin.list.fields') ?? []);
+        $listFields = array_keys($columns);
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
-        $mediaColumns = $this->listMediaColumns($directory, $directory->getConfig('admin.list.fields') ?? []);
+        $mediaColumns = $this->listMediaColumns($directory, $columns);
 
         $data = [];
         foreach ($objects as $object) {
@@ -524,6 +544,50 @@ class FlexApiController extends AbstractApiController
             perPage: $pagination['per_page'],
             baseUrl: $this->getApiBaseUrl() . '/flex-objects/' . $type,
         );
+    }
+
+    /**
+     * List columns chosen by the client with `fields=a,b,c` (dotted names for nested data), or null when the request
+     * names none or none of its names can be used. Only data fields of the blueprint and the configured list columns are accepted; unknown names,
+     * password fields and storage details are dropped. The built-in account and group directories always use their
+     * configured columns.
+     *
+     * @param array<string, mixed> $query
+     * @return array<string, mixed>|null Column name => its `admin.list.fields` entry (null when not configured).
+     */
+    private function requestedListColumns(FlexDirectory $directory, array $query): ?array
+    {
+        $raw = $query['fields'] ?? null;
+        if (is_array($raw)) {
+            $raw = implode(',', array_filter($raw, 'is_string'));
+        }
+        if (!is_string($raw) || trim($raw) === '' || in_array($directory->getFlexType(), self::DEDICATED_WRITE_ONLY_TYPES, true)) {
+            return null;
+        }
+
+        $configured = (array) ($directory->getConfig('admin.list.fields') ?? []);
+        $allowed = array_fill_keys(array_map('strval', array_keys($configured)), true);
+        try {
+            foreach (DirectoryFields::flatten($directory->getBlueprint()->fields()) as $name => $field) {
+                if (($field['type'] ?? 'text') !== 'password') {
+                    $allowed[(string) $name] = true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Broken blueprint: only the configured columns can be chosen.
+        }
+        unset($allowed['storage_key'], $allowed['storage_timestamp'], $allowed['__meta'], $allowed['__META']);
+
+        $columns = [];
+        foreach (explode(',', $raw) as $name) {
+            $name = trim($name);
+            if ($name !== '' && isset($allowed[$name]) && !array_key_exists($name, $columns)) {
+                $columns[$name] = $configured[$name] ?? null;
+            }
+        }
+
+        // Nothing usable: the configured columns, never every stored field.
+        return $columns ?: null;
     }
 
     /**
@@ -688,6 +752,7 @@ class FlexApiController extends AbstractApiController
             location: $this->getApiBaseUrl() . '/flex-objects/' . $type . '/' . $key,
             headers: $this->invalidationHeaders([
                 'flex-objects:' . $type . ':list',
+                'flex-objects:' . $type . ':create:' . $key,
             ]),
         );
     }

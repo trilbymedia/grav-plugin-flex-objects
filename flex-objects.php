@@ -731,6 +731,7 @@ class FlexObjectsPlugin extends Plugin
         // CRUD routes — static paths before parameterized (FastRoute constraint)
         $routes->get('/flex-objects/{type}/metadata', [$controller, 'metadata']);
         $routes->get('/flex-objects/{type}/export', [$controller, 'export']);
+        $routes->get('/flex-objects/{type}/count', [$controller, 'count']);
         $routes->post('/flex-objects/{type}/batch', [$controller, 'batch']);
         // Create-screen uploads, held in a draft until the object exists.
         $routes->get('/flex-objects/{type}/drafts/{draft}/media', [$controller, 'draftMediaList']);
@@ -1066,6 +1067,8 @@ class FlexObjectsPlugin extends Plugin
                 'route'     => '/flex-objects/' . $type,
                 'priority'  => $menuItem['priority'] ?? 0,
                 'badge'     => $count,
+                // Refreshed on its own when objects are created or deleted.
+                'badgeEndpoint' => '/flex-objects/' . $type . '/count',
                 'authorize' => $authorizeKey,
             ];
         }
