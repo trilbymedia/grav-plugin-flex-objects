@@ -13,7 +13,7 @@
     * Draft media: files added while creating an object wait in a private draft owned by the uploader and move into the object's folder when it is saved. An upload answers with the names the files were stored under in `meta.uploaded`, and a create that could not move some of them answers with `meta.media_failed` and keeps the draft
     * `GET /flex-objects/{type}/count`, used for live sidebar counts in Admin2
     * `bin/plugin flex-objects doctor` checks every directory for broken YAML, missing files and classes, unwritable storage, unknown list or search fields and directories no group may use; super admins see the same findings in Admin2
-    * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
+    * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint with the trash on, with `--storage` and `--enable`
     * New `flex_batch_objects` MCP tool
     * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
     * Relations (`type: relation` fields, Grav 2.2.43): every object carries its label in `__label` and the key and label of each related object in `__related`, and `include=` brings the related objects along. Labels are built only from fields the caller may see

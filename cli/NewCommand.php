@@ -93,6 +93,8 @@ class NewCommand extends ConsoleCommand
         $yaml .= <<<YAML
 icon: list
 label: '{{ object.name }}'
+# Deleted objects stay restorable for 30 days; `trash: { days: 7 }` keeps them a week, `trash: false` deletes for good.
+trash: true
 # export: true
 
 YAML;

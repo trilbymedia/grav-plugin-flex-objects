@@ -370,7 +370,7 @@ trash: true          # keep deleted objects for 30 days
 trash: { days: 90 }  # 0 keeps them until the trash is emptied by hand
 ```
 
-Existing blueprints stay as they are: without `trash`, a delete removes the object for good, as before. Collections made in the Admin2 builder start with the trash on. Accounts, groups and pages never have one.
+Existing blueprints stay as they are: without `trash`, a delete removes the object for good, as before. Collections made in the Admin2 builder or with `bin/plugin flex-objects new` start with the trash on. Accounts, groups and pages never have one.
 
 With the trash on, a delete first copies the object's stored data and its media to `user/data/flex-objects/.trash/<type>/`, the same for every storage type, and then deletes it. A delete that cascades is one batch: the object, everything deleted with it, and the references the delete cleared in other objects (`on_delete: nullify`) are kept together. Objects of a cascade that sit in a directory without a trash are deleted for good, and the batch lists them as lost. If the trash copy can't be written, the delete doesn't happen.
 
