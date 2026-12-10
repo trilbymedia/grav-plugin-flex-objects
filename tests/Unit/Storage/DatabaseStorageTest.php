@@ -164,6 +164,9 @@ class DatabaseStorageTest extends StorageTestCase
 
         $db = $this->flexDb();
         $values = $db->table('values');
+        if ($db->connection()->dialect()->name() !== 'sqlite') {
+            return;
+        }
         $db->connection()->execute("CREATE TRIGGER refuse_new BEFORE INSERT ON {$values} WHEN NEW.obj_key = 'new' BEGIN SELECT RAISE(ABORT, 'refused'); END");
         try {
             $this->db($options)->replaceRows(['new' => ['slug' => 'new', 'title' => 'T2', '__META' => ['storage_key' => 'old']]]);

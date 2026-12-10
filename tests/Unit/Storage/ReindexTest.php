@@ -245,7 +245,7 @@ class ReindexTest extends StorageTestCase
     }
 
     #[Test]
-    public function a_backfill_that_lost_its_lease_stops_after_the_batch_it_was_in(): void
+    public function a_backfill_another_process_took_over_ends_as_one_backfill_would(): void
     {
         $this->seed();
         $storage = $this->db(self::V2, ['reindex_seconds' => 0, 'reindex_batch' => 2]);
@@ -253,15 +253,18 @@ class ReindexTest extends StorageTestCase
         $lease = $storage->reindexer()->leaseName();
 
         $batches = 0;
-        $finished = $storage->reindex(false, static function () use (&$batches, $db, $lease): void {
-            $batches++;
-            // The lease ran out during the batch and another process took it over.
-            $db->connection()->execute("UPDATE {$db->tables()->locks} SET locked_by = 'someone-else' WHERE name = ?", [$lease]);
+        $finished = $storage->reindex(false, function () use (&$batches, $db, $lease): void {
+            if ($batches++ === 0) {
+                // The lease ran out during the first batch, and another process took it and did the rest.
+                $db->connection()->execute("UPDATE {$db->tables()->locks} SET expires_at = 0 WHERE name = ?", [$lease]);
+                self::assertTrue($this->db(self::V2, ['reindex_seconds' => 0, 'reindex_batch' => 2])->reindex());
+            }
         });
 
-        self::assertFalse($finished);
-        self::assertSame(1, $batches, 'No second batch without the lease');
-        self::assertSame(['done' => 2, 'cursor' => 'b'], $storage->reindexer()->progress());
+        self::assertTrue($finished);
+        self::assertSame(1, $batches, 'The first process finds the work done');
+        self::assertSame([], $storage->reindexer()->pendingFields());
+        self::assertSame(['author' => 5, 'title' => 5, 'year' => 5], $this->valueRows());
     }
 
     #[Test]

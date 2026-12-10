@@ -174,6 +174,7 @@ final class Reindexer
         }
 
         $deadline = $seconds === null ? null : microtime(true) + $seconds;
+        $renewed = microtime(true);
         try {
             $this->stale = false;
             while (true) {
@@ -191,9 +192,15 @@ final class Reindexer
                 if ($deadline !== null && microtime(true) >= $deadline) {
                     return false;
                 }
-                // A batch that outlived the lease: another process may have taken it over, so stop here.
-                if (!$lease->renew($this->leaseName(), self::LEASE_TTL)) {
-                    return false;
+                // Renewed once half the lease has gone by: MySQL counts an update that changes nothing (a renewal in
+                // the same second) as no row, which the lease would read as lost. A batch that outlived the lease may
+                // have been taken over by another process, so this one stops; a batch reads and writes the state
+                // locked, so the two never undo each other's work either way.
+                if (microtime(true) - $renewed >= self::LEASE_TTL / 2) {
+                    if (!$lease->renew($this->leaseName(), self::LEASE_TTL)) {
+                        return false;
+                    }
+                    $renewed = microtime(true);
                 }
             }
         } finally {

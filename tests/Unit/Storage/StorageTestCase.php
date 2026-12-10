@@ -11,6 +11,7 @@ use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Database\ConnectionFactory;
+use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Testing\EngineProvider;
 use PHPUnit\Framework\TestCase;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 
@@ -89,8 +90,11 @@ abstract class StorageTestCase extends TestCase
     protected function flexDb(): FlexDb
     {
         if ($this->db === null) {
-            $this->db = new FlexDb();
-            $this->db->useConnection(ConnectionFactory::sqlite(':memory:', $this->db->options()));
+            // GRAVDBKIT_TEST_ENGINE=mysql|pgsql (with its DSN) runs these tests on that server, as the push-down tests do.
+            $engines = new EngineProvider('GRAVDBKIT_TEST', ['flex_']);
+            $server = getenv('GRAVDBKIT_TEST_ENGINE') ?: null;
+            $this->db = new FlexDb($server !== null ? ['type' => $engines->engine()] : []);
+            $this->db->useConnection($server !== null ? $engines->fresh() : ConnectionFactory::sqlite(':memory:', $this->db->options()));
             $this->db->migrate();
         }
 
