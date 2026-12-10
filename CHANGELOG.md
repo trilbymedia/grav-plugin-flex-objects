@@ -46,6 +46,7 @@
     * New `flex_list_trash` and `flex_restore_trash` MCP tools; `flex_delete_object` and `flex_get_directory` say how the trash works. Purging the trash and the builder stay out of the tools
     * The doctor checks database storage: a storage type that isn't registered, a missing PDO driver, a connection that fails (never printing credentials), an invalid table prefix, schema steps the `auto_migrate` policy won't apply, a flex type over 64 characters, and accounts, groups, pages or an own index class on database storage. It warns while query values are being rebuilt and about `data.ordering` on a field that isn't an index field, and notes a custom object class
     * The doctor reports `trash` on accounts, groups and pages, a migration lock that is still in place (with the `--unlock` hint after an hour), the data a finished move left behind, what the trash holds, and file directories above 5,000 objects
+    * The doctor warns about a directory whose type is a name the API and Admin2 use in their own routes (`blueprints`, `builder`, `config`, `drafts`, `new`, `trash`)
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2

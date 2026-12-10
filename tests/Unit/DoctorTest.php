@@ -114,6 +114,19 @@ class DoctorTest extends TestCase
     }
 
     #[Test]
+    public function a_type_named_like_a_reserved_route_word_is_a_warning(): void
+    {
+        foreach (['trash', 'builder', 'config', 'blueprints', 'drafts', 'new'] as $type) {
+            $items = $this->doctor->checkDirectory($this->directory([], $type));
+            self::assertSame('warning', $items[0]['level'] ?? null, $type);
+            self::assertStringContainsString("Type `{$type}` is a reserved name", $items[0]['message']);
+            self::assertSame(['errors' => 0, 'warnings' => 1], Doctor::counts($items), $type);
+        }
+
+        self::assertSame([], $this->doctor->checkDirectory($this->directory([], 'trash-cans')));
+    }
+
+    #[Test]
     public function a_blueprint_array_is_checked_without_a_file(): void
     {
         $file = $this->dir . '/books.yaml';

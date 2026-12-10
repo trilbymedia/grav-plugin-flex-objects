@@ -10,6 +10,7 @@ use Grav\Common\Utils;
 use Grav\Common\Yaml;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use Grav\Plugin\FlexObjects\Builder\BuilderModel;
 use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
 use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
@@ -133,6 +134,14 @@ class Doctor
                 "Directory {$directory->getFlexType()} fails to load: {$e->getMessage()}",
                 $this->loadHint($e->getMessage())
             )];
+        }
+
+        $type = $directory->getFlexType();
+        if (in_array($type, BuilderModel::RESERVED_TYPES, true)) {
+            $items[] = $this->warning(
+                "Type `{$type}` is a reserved name: the API and Admin2 use it in their own routes, so some of this directory's endpoints and screens can't be reached.",
+                'Rename the blueprint file (and `user/config/flex/' . $type . '.yaml`, if there is one) to another type name, such as `my-' . $type . '`.'
+            );
         }
 
         $items = array_merge($items, $this->checkStorage($directory));
