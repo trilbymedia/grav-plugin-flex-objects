@@ -1,3 +1,15 @@
+# v1.4.23
+## 12/10/2026
+
+1. [](#bugfix)
+    * The list API sorts and filters only on fields the blueprint declares as single values, never on password fields, account credentials or fields the blueprint hides from the caller, and a caller who may list but not read is held to the list columns
+    * Export, list columns and search leave out password fields, account credentials and fields the blueprint hides from the caller, including those inside list fields, sections and keyed list entries
+    * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own, and a key only sees a hidden field when its scopes include the permission the field asks for
+    * Detail rows under a parent row (`admin.list.detail`) keep filtering by their foreign key
+    * Sorting orders text naturally, ignores letter case and keeps the same order across pages, and tags and checkbox values can be filtered
+    * A blueprint whose fields can't be read returns only the object keys and refuses the export
+    * Filtering on a field that stores several values or a date no longer raises a PHP warning or fails
+
 # v1.4.22
 ## 12/08/2026
 
