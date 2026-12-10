@@ -2,10 +2,12 @@
 ## 12/09/2026
 
 1. [](#bugfix)
-    * The list API only sorts and filters on a directory's own fields, and never on password or account secret fields. A sort or filter on any other name is ignored
-    * Export leaves out password fields, including those inside list fields
-    * List filters and sorting no longer take a field that holds other fields (a `list` field or a dotted group), and filtering on a field that stores several values no longer raises a PHP warning
-    * A directory without `admin.list.fields` leaves password fields out of its list, and only callers who may read get more than the object keys
+    * The list API only sorts and filters on fields the directory's blueprint declares that hold no other fields (not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`), and never on password fields, account credentials or fields the blueprint hides from the caller. A sort or filter on any other name is ignored, and a caller who may list but not read is held to the list columns
+    * Export, list columns and lists without `admin.list.fields` leave out password fields, account credentials and fields the blueprint hides from the caller, including those inside list fields, and only callers who may read get more than the object keys from a list without columns
+    * A stored value that holds other values only matches a filter when it is a list of plain values such as tags, and sorts as empty. Filtering on a field that stores several values no longer raises a PHP warning
+    * Detail rows under a parent row (`admin.list.detail`) keep filtering by their foreign key with an exact match, also for callers who may only list, when the relation comes from an enabled directory the caller may list
+    * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own
+    * A blueprint that can not be initialised limits filters and sorting to the list columns, returns only plain list column values and refuses the export
     * Credential names such as `Password` or `Twofa_Secret` are recognised whatever their letter case
 
 # v1.4.22

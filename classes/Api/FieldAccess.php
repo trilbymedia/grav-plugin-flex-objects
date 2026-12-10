@@ -5,15 +5,25 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Api;
 
 use function array_key_exists;
+use function array_slice;
 use function in_array;
 use function is_array;
 use function is_string;
 
 /**
- * Which fields the list endpoints may filter on or sort by, and what an export leaves out.
+ * Which fields of a Flex directory one caller may filter on, sort by or get back. Two rules:
  *
- * Filter keys and `sort=` are matched against stored values, so they only take plain dotted field names, never
- * expressions, and never a password or account secret field at any depth.
+ *  1. Filters and sort take only a declared scalar leaf: a dotted path the blueprint declares as a data field that
+ *     holds no other fields (not a `list`, `array`, `elements`, `key-value` or `_` type, nothing declared below it,
+ *     not inside a `list`), plus the key and, for sorting, the {@see SORT_PROPERTIES}. Anything else is ignored.
+ *  2. A path is blocked when one of its parts is a forbidden name (any case), or when it is, or lies under, a
+ *     password / 2fa_secret field or one the caller's `security@` rules take away. A `*` (an entry of a `list`)
+ *     matches any one part or none, so `connections.*.api_key` blocks `connections.0.api_key` and
+ *     `connections.api_key`. Blocked paths are never filtered, sorted or returned, and every array that is returned
+ *     is stripped with the same matcher.
+ *
+ * A caller without `read` is held to the directory's list columns. When the blueprint can not be initialised the
+ * allowlist fails closed ({@see failed()}).
  */
 final class FieldAccess
 {
@@ -26,11 +36,102 @@ final class FieldAccess
     /** Names of credentials and one-time tokens on accounts. */
     private const FORBIDDEN_NAMES = ['password', 'hashed_password', 'twofa_secret', 'reset', 'activation_token'];
 
+    /** Data field types whose value holds other values. */
+    private const HOLDER_TYPES = ['list', 'array', 'elements', 'key-value'];
+
+    /** Field types that only group or decorate other fields and store nothing of their own. */
+    private const FORM_TYPES = ['tabs', 'tab', 'section', 'fieldset', 'columns', 'column', 'conditional', 'element', 'spacer', 'display', 'separator', 'divider'];
+
     /** @var list<string>|null */
     private static ?array $forbidden = null;
 
     /**
-     * Names that are never filtered, sorted or exported: the account credentials and tokens, plus whatever Grav's
+     * @param array<string, true> $leaves Declared scalar leaves.
+     * @param list<string> $listColumns The `admin.list.fields` names.
+     * @param list<string> $blocked Paths of secret and hidden fields; a `*` stands for the entries of a `list`.
+     * @param array<string, true> $relationKeys Fields another directory's `admin.list.detail` matches its rows by.
+     * @param bool $failed The blueprint could not be initialised: no array value is returned.
+     */
+    private function __construct(
+        private readonly array $leaves,
+        private readonly array $listColumns,
+        private readonly array $blocked = [],
+        private readonly array $relationKeys = [],
+        private readonly bool $failed = false,
+    ) {
+    }
+
+    /**
+     * The allowlist of a directory, from the form fields of its blueprint initialised for the caller (so a field
+     * `security@` takes away has `validate.ignore`, and so does everything inside it).
+     *
+     * @param array<array-key, mixed> $fields The initialised blueprint's `fields()`.
+     * @param list<string> $listColumns
+     * @param list<string> $relationKeys
+     */
+    public static function fromFields(array $fields, array $listColumns, array $relationKeys = []): self
+    {
+        $paths = [];
+        self::walk($fields, '', false, $paths);
+
+        $blocked = [];
+        $leaves = [];
+        foreach ($paths as $path => [$type, $field]) {
+            $path = (string) $path;
+            if (in_array($type, self::SECRET_TYPES, true) || !empty($field['validate']['ignore'])) {
+                $blocked[] = $path;
+            }
+            if (!str_contains($path, '*') && !str_starts_with($type, '_') && !in_array($type, self::HOLDER_TYPES, true) && !is_array($field['fields'] ?? null)) {
+                $leaves[$path] = true;
+            }
+        }
+        // A field something else is declared below holds other fields.
+        foreach (array_keys($paths) as $path) {
+            for ($parent = (string) $path; ($dot = strrpos($parent, '.')) !== false;) {
+                $parent = substr($parent, 0, $dot);
+                unset($leaves[$parent]);
+            }
+        }
+
+        return new self($leaves, $listColumns, $blocked, array_fill_keys($relationKeys, true));
+    }
+
+    /**
+     * The allowlist when the blueprint can not be initialised: filters and sort take the configured list columns
+     * that are plain names, and nothing but a list column's scalar value is returned.
+     *
+     * @param list<string> $listColumns
+     */
+    public static function failed(array $listColumns): self
+    {
+        $leaves = [];
+        foreach ($listColumns as $name) {
+            if (self::isPlainName($name)) {
+                $leaves[$name] = true;
+            }
+        }
+
+        return new self($leaves, $listColumns, failed: true);
+    }
+
+    /**
+     * The same allowlist held to the list columns, for the account and group directories.
+     */
+    public function onlyListColumns(): self
+    {
+        return new self(array_intersect_key($this->leaves, array_fill_keys($this->listColumns, true)), $this->listColumns, $this->blocked, [], $this->failed);
+    }
+
+    /**
+     * Whether the blueprint could not be initialised. Nothing but list columns may be returned then.
+     */
+    public function hasFailed(): bool
+    {
+        return $this->failed;
+    }
+
+    /**
+     * Names that are never filtered, sorted or returned: the account credentials and tokens, plus whatever Grav's
      * account class calls a secret field.
      *
      * @return list<string>
@@ -79,60 +180,17 @@ final class FieldAccess
     }
 
     /**
-     * Dotted data paths of the fields of a secret type in a blueprint schema's items (`*` stands for any list entry).
-     * The schema names a field inside a `list` field `connections.api_key`, while the stored data is
-     * `connections[0].api_key`, so the name is mapped to `connections.*.api_key`.
-     *
-     * @param array<array-key, mixed> $items
-     * @return list<string>
+     * Whether a field's value must never be read through the list endpoints (rule 2).
      */
-    public static function secretFields(array $items): array
+    public function isBlocked(string $path): bool
     {
-        $names = [];
-        foreach ($items as $name => $field) {
-            if (is_string($name) && $name !== '' && is_array($field) && in_array($field['type'] ?? null, self::SECRET_TYPES, true)) {
-                $names[] = self::dataPath($name, $items);
-            }
+        if (self::isForbiddenName($path)) {
+            return true;
         }
 
-        return $names;
-    }
-
-    /**
-     * The data path of a schema item: a `*` stands for the entries of every `list` field above it.
-     *
-     * @param array<array-key, mixed> $items
-     */
-    private static function dataPath(string $name, array $items): string
-    {
-        $parts = explode('.', $name);
-        $last = count($parts) - 1;
-        $path = [];
-        $prefix = '';
-        foreach ($parts as $i => $part) {
-            $path[] = $part;
-            $prefix = $prefix === '' ? $part : $prefix . '.' . $part;
-            $item = $items[$prefix] ?? null;
-            if ($i < $last && is_array($item) && ($item['type'] ?? null) === 'list' && $parts[$i + 1] !== '*') {
-                $path[] = '*';
-            }
-        }
-
-        return implode('.', $path);
-    }
-
-    /**
-     * Whether a field name is one of the secret fields, sits below one, or holds one (a name above a secret field,
-     * whose value contains it).
-     *
-     * @param list<string> $secret
-     */
-    public static function isSecretField(string $name, array $secret): bool
-    {
-        foreach ($secret as $path) {
-            // A client names a field inside a list as the schema does, without the `*`.
-            $path = str_replace('.*', '', $path);
-            if ($name === $path || str_starts_with($name, $path . '.') || str_starts_with($path, $name . '.')) {
+        $parts = explode('.', strtolower($path));
+        foreach ($this->blocked as $pattern) {
+            if (self::covers(explode('.', strtolower($pattern)), $parts)) {
                 return true;
             }
         }
@@ -140,70 +198,147 @@ final class FieldAccess
         return false;
     }
 
-    /**
-     * Drop the secret fields and the forbidden names (at any depth) from an exported row.
-     *
-     * @param array<string, mixed> $row
-     * @param list<string> $secret Dotted names from {@see secretFields()}.
-     * @return array<string, mixed>
-     */
-    public static function stripRow(array $row, array $secret): array
+    public function isListColumn(string $name): bool
     {
-        foreach ($secret as $path) {
-            self::unsetPath($row, explode('.', $path));
-        }
-
-        return self::stripForbidden($row);
+        return in_array($name, $this->listColumns, true);
     }
 
     /**
-     * @param array<array-key, mixed> $data
-     * @param list<string> $path
+     * @param bool $mayRead The caller has `read`. Without it only the list columns and the key can be filtered on.
      */
-    private static function unsetPath(array &$data, array $path): void
+    public function canFilter(string $name, bool $mayRead): bool
     {
-        $head = array_shift($path);
-        if ($head === null) {
-            return;
-        }
-        if ($head === '*') {
-            foreach ($data as $key => $value) {
-                if ($path === []) {
-                    unset($data[$key]);
-                } elseif (is_array($value)) {
-                    self::unsetPath($data[$key], $path);
-                }
-            }
+        return in_array($name, ['key', 'id'], true) || $this->allows($name, $mayRead);
+    }
 
-            return;
-        }
-        if (!array_key_exists($head, $data)) {
-            return;
-        }
-        if ($path === []) {
-            unset($data[$head]);
+    /**
+     * Whether the field may be matched exactly, whatever the caller's rights: another directory's
+     * `admin.list.detail` finds the rows of a parent row by it. Still a declared scalar leaf that is not blocked.
+     */
+    public function canFilterExact(string $name): bool
+    {
+        return isset($this->relationKeys[$name]) && $this->isLeaf($name);
+    }
 
-            return;
+    /**
+     * @param bool $mayRead The caller has `read`. Without it only the list columns, the key and the timestamps can be
+     *                      sorted by.
+     */
+    public function canSort(string $name, bool $mayRead): bool
+    {
+        return in_array($name, self::SORT_PROPERTIES, true) || $this->allows($name, $mayRead);
+    }
+
+    /**
+     * A list column's value as it may be returned: null for a blocked column, an array without the blocked paths
+     * inside it (no array at all when the blueprint could not be initialised).
+     */
+    public function columnValue(string $column, mixed $value): mixed
+    {
+        if ($this->isBlocked($column)) {
+            return null;
         }
-        if (is_array($data[$head])) {
-            self::unsetPath($data[$head], $path);
+        if (!is_array($value)) {
+            return $value;
         }
+
+        return $this->failed ? null : $this->strip($value, $column);
+    }
+
+    /**
+     * An object's data without the blocked paths, at any depth.
+     *
+     * @param array<array-key, mixed> $row
+     * @return array<array-key, mixed>
+     */
+    public function stripRow(array $row): array
+    {
+        return $this->strip($row, '');
     }
 
     /**
      * @param array<array-key, mixed> $data
      * @return array<array-key, mixed>
      */
-    private static function stripForbidden(array $data): array
+    private function strip(array $data, string $prefix): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && in_array(strtolower($key), self::forbiddenNames(), true)) {
+            $path = $prefix === '' ? (string) $key : $prefix . '.' . $key;
+            if ($this->isBlocked($path)) {
                 unset($data[$key]);
             } elseif (is_array($value)) {
-                $data[$key] = self::stripForbidden($value);
+                $data[$key] = $this->strip($value, $path);
             }
         }
 
         return $data;
+    }
+
+    /**
+     * A declared scalar leaf that is not blocked, and a list column for a caller without `read`.
+     */
+    private function allows(string $name, bool $mayRead): bool
+    {
+        return $this->isLeaf($name) && ($mayRead || $this->isListColumn($name));
+    }
+
+    private function isLeaf(string $name): bool
+    {
+        return array_key_exists($name, $this->leaves) && self::isPlainName($name) && !$this->isBlocked($name);
+    }
+
+    /**
+     * Whether a pattern covers a path: the path is the pattern or lies under it. A `*` in the pattern matches any
+     * one part of the path, or none (a list entry left out of the name).
+     *
+     * @param list<string> $pattern
+     * @param list<string> $path
+     */
+    private static function covers(array $pattern, array $path): bool
+    {
+        if ($pattern === []) {
+            return true;
+        }
+        if ($path === []) {
+            return false;
+        }
+        if ($pattern[0] === '*') {
+            return self::covers(array_slice($pattern, 1), array_slice($path, 1))
+                || self::covers(array_slice($pattern, 1), $path);
+        }
+
+        return $pattern[0] === $path[0] && self::covers(array_slice($pattern, 1), array_slice($path, 1));
+    }
+
+    /**
+     * Every data path of a form, with its type and definition. A child named `.x` is appended to its parent's name,
+     * containers pass their children through, and the fields of a `list` sit below a `*` for its entries.
+     *
+     * @param array<array-key, mixed> $fields
+     * @param array<string, array{0: string, 1: array<string, mixed>}> $paths
+     */
+    private static function walk(array $fields, string $parent, bool $inList, array &$paths): void
+    {
+        foreach ($fields as $key => $field) {
+            if (!is_string($key) || $key === '' || !is_array($field)) {
+                continue;
+            }
+            $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
+            $name = $inList || $key[0] === '.' ? ($parent !== '' ? $parent . '.' . ltrim($key, '.') : ltrim($key, '.')) : $key;
+            $children = is_array($field['fields'] ?? null) ? $field['fields'] : null;
+
+            if (in_array($type, self::FORM_TYPES, true)) {
+                if ($children !== null) {
+                    self::walk($children, $inList ? $parent : $name, $inList, $paths);
+                }
+                continue;
+            }
+            if ($name !== '' && $name[0] !== '_') {
+                $paths[$name] = [$type, $field];
+            }
+            if ($children !== null) {
+                $type === 'list' ? self::walk($children, $name . '.*', true, $paths) : self::walk($children, $name, false, $paths);
+            }
+        }
     }
 }
