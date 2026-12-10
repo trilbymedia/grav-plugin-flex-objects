@@ -91,6 +91,8 @@ YAML;
         yield 'sort by a field that is not a column' => ['books', ['sort' => 'status'] + $page];
         yield 'sort by a column' => ['books', ['sort' => 'title', 'order' => 'desc'] + $page];
         yield 'search' => ['books', ['search' => 'SE-9'] + $page];
+        // `key` is a search field: the object's key matches on file storage as it does in the database.
+        yield 'search by key' => ['books', ['search' => 'b3'] + $page];
         yield 'search and filter' => ['books', ['search' => 'e', 'filters' => ['published' => '0', 'pin' => '9003']] + $page];
         yield 'default order on a guarded field' => ['bytax_id', $page];
         yield 'default order on a password' => ['bypin', $page];
