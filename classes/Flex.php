@@ -121,7 +121,13 @@ class Flex implements FlexInterface
     {
         $list = $this->getDirectories();
         foreach ($list as $type => $directory) {
-            if ($directory->getConfig('site.hidden', false)) {
+            try {
+                $hidden = $directory->getConfig('site.hidden', false);
+            } catch (\Throwable $e) {
+                // A blueprint that fails to load is not shown; the doctor reports it.
+                $hidden = true;
+            }
+            if ($hidden) {
                 unset($list[$type]);
             }
         }
@@ -268,15 +274,29 @@ class Flex implements FlexInterface
         foreach ($all as $url) {
             $type = Utils::basename($url, '.yaml');
             $directory = new FlexDirectory($type, $url);
-            if ($directory->getConfig('hidden') !== true) {
+            try {
+                $hidden = $directory->getConfig('hidden') === true;
+            } catch (\Throwable $e) {
+                // A blueprint that fails to load stays in the list, so it can be found and fixed (see the doctor).
+                $hidden = false;
+            }
+            if (!$hidden) {
                 $directories[$type] = $directory;
             }
         }
 
-        // Order blueprints by title.
-        usort($directories, static function (FlexDirectory $a, FlexDirectory $b) {
-            return $a->getTitle() <=> $b->getTitle();
-        });
+        // Order blueprints by title (a title that can't be read falls back to the type), as a plain list like before.
+        $titles = [];
+        foreach ($directories as $type => $directory) {
+            try {
+                $titles[$type] = (string)$directory->getTitle();
+            } catch (\Throwable $e) {
+                $titles[$type] = (string)$type;
+            }
+        }
+        $order = array_keys($directories);
+        usort($order, static fn ($a, $b) => $titles[$a] <=> $titles[$b]);
+        $directories = array_map(static fn ($type) => $directories[$type], $order);
 
         return $directories;
     }
@@ -368,7 +388,12 @@ class Flex implements FlexInterface
             $routes = [];
             /** @var FlexDirectory $directory */
             foreach ($this->getDirectories() as $directory) {
-                $config = $directory->getConfig('admin');
+                try {
+                    $config = $directory->getConfig('admin');
+                } catch (\Throwable $e) {
+                    // A blueprint that fails to load has no route; the doctor reports it.
+                    continue;
+                }
                 if (!$directory->isEnabled() || !empty($config['disabled'])) {
                     continue;
                 }
@@ -399,24 +424,30 @@ class Flex implements FlexInterface
             $directories = $this->getDirectories();
             /** @var FlexDirectory $directory */
             foreach ($directories as $directory) {
-                $config = $directory->getConfig('admin');
-                if (!$directory->isEnabled() || !empty($config['disabled'])) {
-                    continue;
-                }
-                $type = $directory->getFlexType();
-                $items = $directory->getConfig('admin.menu') ?? [];
-                if ($items) {
-                    foreach ($items as $view => $item) {
-                        $item += [
-                            'route' => '/' . $type,
-                            'title' => $directory->getTitle(),
-                            'icon' => 'fa fa-file',
-                            'directory' => $type
-                        ];
-                        $routes[$type] = $item;
+                // One blueprint that fails to load must not take the sidebar and boot data down with it; the
+                // doctor reports it.
+                try {
+                    $config = $directory->getConfig('admin');
+                    if (!$directory->isEnabled() || !empty($config['disabled'])) {
+                        continue;
                     }
-                } else {
-                    $count++;
+                    $type = $directory->getFlexType();
+                    $items = $directory->getConfig('admin.menu') ?? [];
+                    if ($items) {
+                        foreach ($items as $view => $item) {
+                            $item += [
+                                'route' => '/' . $type,
+                                'title' => $directory->getTitle(),
+                                'icon' => 'fa fa-file',
+                                'directory' => $type
+                            ];
+                            $routes[$type] = $item;
+                        }
+                    } else {
+                        $count++;
+                    }
+                } catch (\Throwable $e) {
+                    continue;
                 }
             }
 

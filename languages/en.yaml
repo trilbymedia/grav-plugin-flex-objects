@@ -4,6 +4,7 @@ PLUGIN_FLEX_OBJECTS:
 
   TITLE: Flex Objects
   TYPES_TITLE: Directories
+  COLLECTIONS: Collections
   AFTER_SAVE: After Save…
   LIST_INFO: "Displaying {from} to {to} out of {total} records"
   EMPTY_RESULT: The requested query returns no result

@@ -700,8 +700,12 @@ class FlexObjectsPlugin extends Plugin
          * @var FlexDirectory $directory
          */
         foreach ($directories as $type => $directory) {
-            if (!$directory->getConfig('site.hidden')) {
-                $list[$type] = $directory->getTitle();
+            try {
+                if (!$directory->getConfig('site.hidden')) {
+                    $list[$type] = $directory->getTitle();
+                }
+            } catch (\Throwable $e) {
+                // A blueprint that fails to load is left out of the choices; the doctor reports it.
             }
         }
 
@@ -812,7 +816,11 @@ class FlexObjectsPlugin extends Plugin
                 continue;
             }
 
-            $blueprintFile = $directory->getBlueprint()->getFilename();
+            try {
+                $blueprintFile = $directory->getBlueprint()->getFilename();
+            } catch (\Throwable $e) {
+                continue;
+            }
             if (!$blueprintFile) {
                 continue;
             }
@@ -977,6 +985,7 @@ class FlexObjectsPlugin extends Plugin
         // classic shows them via the Flex Objects index page instead). Pull
         // the menu config per-directory so we can synthesize a fallback when
         // it's absent.
+        // A blueprint that fails to load is skipped there, so one broken file never takes the sidebar down.
         $menuItems = $flex->getAdminMenuItems();
 
         // Track the sidebar ids we've already emitted so a directory can never
@@ -997,6 +1006,11 @@ class FlexObjectsPlugin extends Plugin
         // user's flattened access, so a fresh instance per directory would
         // rebuild that map every iteration. Only needed for non-super-admins.
         $resolver = $user && !$isSuperAdmin ? new PermissionResolver($this->grav['permissions']) : null;
+
+        /** @var list<list<string>> $listRules The `authorize` rules of every directory shown. */
+        $listRules = [];
+        /** @var int|null $topPriority The highest priority among the directory items. */
+        $topPriority = null;
 
         foreach ($flex->getDirectories() as $directory) {
             $type = $directory->getFlexType();
@@ -1040,40 +1054,82 @@ class FlexObjectsPlugin extends Plugin
                 // Non-critical
             }
 
-            // Derive the api permission key from the blueprint's permission config
-            $perms = $directory->getConfig('admin.permissions', []);
-            $authorizeKey = null;
-            foreach ($perms as $prefix => $cfg) {
-                if (str_starts_with($prefix, 'api.')) {
-                    $authorizeKey = $prefix . '.list';
-                    break;
-                }
+            // The permissions that open the directory: `<prefix>.list` of every declared group, and the old generic
+            // grant of a directory with a generated `flex.<type>` group. SidebarController tests them any-of and
+            // applies the API-key scope cap to each, so a scoped key cannot list directories it has no scope for.
+            try {
+                $authorize = $this->listAuthorizeRules($directory);
+
+                // Fall back to the directory's own title/icon when the blueprint
+                // doesn't define an admin.menu block (issue #209). This mirrors
+                // admin-classic, which lists every enabled directory regardless.
+                $rawLabel = $menuItem['title'] ?? $directory->getTitle();
+                $rawIcon = $menuItem['icon'] ?? $directory->getConfig('icon') ?? 'fa-database';
+            } catch (\Throwable $e) {
+                // Broken blueprint: left out of the sidebar, reported by the doctor.
+                continue;
             }
 
-            // Fall back to the directory's own title/icon when the blueprint
-            // doesn't define an admin.menu block (issue #209). This mirrors
-            // admin-classic, which lists every enabled directory regardless.
-            $rawLabel = $menuItem['title'] ?? $directory->getTitle();
-            $rawIcon = $menuItem['icon'] ?? $directory->getConfig('icon') ?? 'fa-database';
-
             $seen[$id] = true;
+            $listRules[] = $authorize;
+            $priority = (int) ($menuItem['priority'] ?? 0);
+            $topPriority = max($topPriority ?? $priority, $priority);
             $items[] = [
                 'id'        => $id,
                 'plugin'    => 'flex-objects',
                 // Keep translation keys intact. SidebarController resolves
                 // them against the signed-in user's Admin Next language.
                 'label'     => $rawLabel,
-                'icon'      => $this->normalizeFaIcon($rawIcon),
+                'icon'      => $this->normalizeFaIcon(is_string($rawIcon) ? $rawIcon : 'fa-database'),
                 'route'     => '/flex-objects/' . $type,
                 'priority'  => $menuItem['priority'] ?? 0,
                 'badge'     => $count,
                 // Refreshed on its own when objects are created or deleted.
                 'badgeEndpoint' => '/flex-objects/' . $type . '/count',
-                'authorize' => $authorizeKey,
+                'authorize' => $authorize,
             ];
         }
 
+        // One entry for the collections overview, just before the directories: whoever may list a directory, or may
+        // save the plugin config (which is how a directory gets enabled), can open it.
+        if (!isset($seen['flex-objects'])) {
+            $overview = [
+                'id'        => 'flex-objects',
+                'plugin'    => 'flex-objects',
+                'label'     => 'PLUGIN_FLEX_OBJECTS.COLLECTIONS',
+                'icon'      => 'fa-layer-group',
+                'route'     => '/flex-objects',
+                'priority'  => ($topPriority ?? 0) + 1,
+                'authorize' => array_values(array_unique(array_merge(['api.config.write'], ...$listRules))),
+            ];
+            array_unshift($items, $overview);
+        }
+
         $event['items'] = $items;
+    }
+
+    /**
+     * Permissions that open a directory's list: `<prefix>.list` for every group its blueprint declares, plus the
+     * old generic `admin.flex-object.list` when the directory uses a generated `flex.<type>` group. A directory
+     * without declared groups uses the rule core derives for it.
+     *
+     * @return list<string>
+     */
+    private function listAuthorizeRules(FlexDirectory $directory): array
+    {
+        $rules = [];
+        foreach (array_keys((array) ($directory->getConfig('admin.permissions') ?? [])) as $prefix) {
+            $rules[] = $prefix . '.list';
+        }
+        if ($rules === []) {
+            $rules[] = $directory->getAuthorizeRule('admin', 'list');
+        }
+        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', 'list') : null;
+        if ($legacy !== null) {
+            $rules[] = $legacy;
+        }
+
+        return array_values(array_unique($rules));
     }
 
     /**
