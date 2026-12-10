@@ -9,6 +9,7 @@ use Grav\Common\Grav;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Plugin\Api\Exceptions\ApiException;
+use Grav\Plugin\Api\Exceptions\ValidationException;
 use Grav\Plugin\Api\PermissionResolver;
 use Grav\Plugin\FlexObjects\Api\FlexApiController;
 use Grav\Plugin\FlexObjects\Flex;
@@ -39,7 +40,7 @@ class FlexApiControllerObjectResponseTest extends TrashTestCase
     {
         parent::setUp();
         $this->super = false;
-        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.create', 'flex.books.update'];
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.create', 'flex.books.update', 'flex.authors.list'];
     }
 
     #[Test]
@@ -160,6 +161,29 @@ class FlexApiControllerObjectResponseTest extends TrashTestCase
         self::assertStringNotContainsString('JBSWY3DPEHPK3PXP', json_encode($body));
     }
 
+    #[Test]
+    public function an_unknown_relation_key_answers_422_in_plain_text(): void
+    {
+        $this->seed();
+
+        $calls = [
+            ['create', ['type' => 'books'], ['title' => 'Emma', 'author' => 'austen']],
+            ['update', ['type' => 'books', 'key' => 'dune'], ['author' => 'austen']],
+        ];
+        foreach ($calls as [$method, $route, $body]) {
+            try {
+                $this->controller()->{$method}($this->request($route, $body));
+                self::fail("{$method} with an unknown author was accepted");
+            } catch (ValidationException $e) {
+                self::assertSame(422, $e->getStatusCode());
+                $prefix = $method === 'create' ? 'Failed to create object: ' : 'Failed to update object: ';
+                // As batch results word it: plain text naming the field's label, and the field's key in `errors`.
+                self::assertSame($prefix . 'Validation failed: Invalid input in "Author"', $e->getMessage());
+                self::assertSame([['field' => 'author', 'message' => 'Invalid input in "Author"']], $e->getValidationErrors());
+            }
+        }
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -225,6 +249,22 @@ class FlexApiControllerObjectResponseTest extends TrashTestCase
      */
     private function call(string $method, array $route, ?array $body = null, array $headers = []): array
     {
+        try {
+            $response = $this->controller()->{$method}($this->request($route, $body, $headers));
+        } catch (ApiException $e) {
+            return [$e->getStatusCode(), [], null];
+        }
+
+        return [$response->getStatusCode(), (array) json_decode((string) $response->getBody(), true), $response];
+    }
+
+    /**
+     * @param array<string, string> $route
+     * @param array<string, mixed>|null $body
+     * @param array<string, string> $headers
+     */
+    private function request(array $route, ?array $body = null, array $headers = []): ServerRequestInterface
+    {
         $user = $this->createMock(UserInterface::class);
         $user->method('authorize')->willReturnCallback(fn (string $action) => $this->super);
         $request = $this->createMock(ServerRequestInterface::class);
@@ -238,12 +278,6 @@ class FlexApiControllerObjectResponseTest extends TrashTestCase
             default => $default,
         });
 
-        try {
-            $response = $this->controller()->{$method}($request);
-        } catch (ApiException $e) {
-            return [$e->getStatusCode(), [], null];
-        }
-
-        return [$response->getStatusCode(), (array) json_decode((string) $response->getBody(), true), $response];
+        return $request;
     }
 }

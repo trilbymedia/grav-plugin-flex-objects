@@ -1334,9 +1334,7 @@ class FlexApiController extends AbstractApiController
             $object = $this->createObjectFromRequest($directory, $body);
             $object->save();
         } catch (\Exception $e) {
-            throw new \Grav\Plugin\Api\Exceptions\ValidationException(
-                'Failed to create object: ' . $e->getMessage(),
-            );
+            throw $this->saveFailure('Failed to create object: ', $e);
         }
 
         // The object is saved either way. Draft files that could not be moved stay in the draft, and the response
@@ -1434,6 +1432,33 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
+     * The 422 a failed create or update answers with. Grav's validation messages carry HTML for the classic admin
+     * (`<b>Validation failed:</b> <br/>Invalid input in &quot;Author&quot;`); the API answers in plain text, as batch
+     * results do, and names each field that failed by its key in `errors`.
+     */
+    private function saveFailure(string $prefix, \Throwable $e): \Grav\Plugin\Api\Exceptions\ValidationException
+    {
+        $errors = [];
+        if ($e instanceof \Grav\Common\Data\ValidationException) {
+            foreach ($e->getMessages() as $field => $messages) {
+                foreach (array_unique((array) $messages) as $message) {
+                    $errors[] = ['field' => (string) $field, 'message' => self::plainText((string) $message)];
+                }
+            }
+        }
+
+        return new \Grav\Plugin\Api\Exceptions\ValidationException($prefix . self::plainText($e->getMessage()), $errors);
+    }
+
+    /**
+     * A message without its HTML: tags dropped, entities decoded, white space collapsed.
+     */
+    private static function plainText(string $message): string
+    {
+        return trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($message), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?? '');
+    }
+
+    /**
      * PATCH /flex-objects/{type}/{key} — Update an existing object.
      */
     public function update(ServerRequestInterface $request): ResponseInterface
@@ -1466,9 +1491,7 @@ class FlexApiController extends AbstractApiController
             $object->update($body, $removedFiles);
             $object->save();
         } catch (\Exception $e) {
-            throw new \Grav\Plugin\Api\Exceptions\ValidationException(
-                'Failed to update object: ' . $e->getMessage(),
-            );
+            throw $this->saveFailure('Failed to update object: ', $e);
         }
 
         $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
@@ -1705,9 +1728,7 @@ class FlexApiController extends AbstractApiController
                 }
                 $results[] = $refused($key, $refusal);
             } catch (\Throwable $e) {
-                // Validation messages come with HTML for the classic admin; the results are plain text.
-                $error = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($e->getMessage()), ENT_QUOTES)) ?? '');
-                $results[] = ['key' => $key, 'ok' => false, 'error' => $error];
+                $results[] = ['key' => $key, 'ok' => false, 'error' => self::plainText($e->getMessage())];
             }
         }
 
