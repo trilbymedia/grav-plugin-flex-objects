@@ -25,6 +25,8 @@ final class DirectoryFields
         'number', 'range', 'int', 'float',
         'date', 'datetime', 'time', 'month', 'week',
         'toggle', 'checkbox', 'switch', 'select', 'radio', 'radios',
+        // A single relation sorts by key; a multiple one (its `multiple`) does not sort.
+        'relation',
     ];
 
     /** Data fields that live in another field's value or can't be filtered by a plain value. */
@@ -84,6 +86,9 @@ final class DirectoryFields
             if ($optionMap !== null) {
                 $entry['options'] = $optionMap;
             }
+            if ($type === 'relation') {
+                $entry['relation'] = ['to' => is_string($field['to'] ?? null) ? $field['to'] : '', 'multiple' => !empty($field['multiple'])];
+            }
             $entry['filter'] = self::filterKind($type, $field, $optionMap !== null);
             $entry['list'] = array_key_exists($name, $listFields);
             $entry['sortable'] = in_array($type, self::SORTABLE_TYPES, true) && empty($field['multiple']);
@@ -95,7 +100,8 @@ final class DirectoryFields
     }
 
     /**
-     * Which filter control a field supports: boolean, select, date, number, text, or null for none.
+     * Which filter control a field supports: boolean, select, date, number, text, relation (a key picker, or the
+     * field's options when it has them), or null for none.
      *
      * Only `filter: false` turns a field's filter off. Other `filter` values belong to existing field types (the
      * form plugin's `value` field reads `filter: date|raw` as a display format) and are left alone.
@@ -108,6 +114,9 @@ final class DirectoryFields
             return null;
         }
 
+        if ($type === 'relation') {
+            return 'relation';
+        }
         if (in_array($type, self::NO_FILTER_TYPES, true)) {
             return null;
         }

@@ -225,6 +225,28 @@ class Flex implements FlexInterface
     }
 
     /**
+     * Every relation pointing at a type, hidden ones (`inverse: false`) included. Empty on Grav before 2.2.43.
+     *
+     * @param string $targetType
+     * @return array<int, \Grav\Framework\Flex\FlexRelation>
+     */
+    public function getRelationsTo(string $targetType): array
+    {
+        return method_exists($this->flex, 'getRelationsTo') ? $this->flex->getRelationsTo($targetType) : [];
+    }
+
+    /**
+     * Reverse relations of a type, keyed by their inverse name. Empty on Grav before 2.2.43.
+     *
+     * @param string $targetType
+     * @return array<string, \Grav\Framework\Flex\FlexRelation>
+     */
+    public function getInverseRelations(string $targetType): array
+    {
+        return method_exists($this->flex, 'getInverseRelations') ? $this->flex->getInverseRelations($targetType) : [];
+    }
+
+    /**
      * @return int
      */
     public function count(): int

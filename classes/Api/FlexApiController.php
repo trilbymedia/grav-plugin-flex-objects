@@ -25,6 +25,7 @@ class FlexApiController extends AbstractApiController
 {
     use HandlesMediaUploads;
     use TranslatesAdminLabels;
+    use ServesRelations;
 
     /**
      * Admin-config keys whose string values are user-facing labels and should
@@ -68,6 +69,15 @@ class FlexApiController extends AbstractApiController
 
     /** Above this many keys a batch response names the list and the action in X-Invalidates, not every key. */
     private const BATCH_TAG_LIMIT = 20;
+
+    /** Labels a multiple relation field gets per object; the keys after these are plain stubs. */
+    private const RELATED_LABEL_LIMIT = 100;
+
+    /** Relation names `include=` takes. */
+    private const INCLUDE_NAME_LIMIT = 10;
+
+    /** Objects `include=` adds per multiple relation field per object. */
+    private const INCLUDE_OBJECT_LIMIT = 25;
 
     /** A storage key used only to ask the storage where an object's files would go. */
     private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
@@ -432,6 +442,7 @@ class FlexApiController extends AbstractApiController
         $data['export']['enabled'] = $data['can']['export'];
         $data['export']['formats'] = $data['can']['export'] ? ExportWriter::FORMATS : [];
         $data['media'] = ['per_object' => $this->supportsObjectMedia($directory)];
+        $data['relations'] = $this->relationsMetadata($directory, $request);
         $data['doctor'] = $this->isSuperWithinScope($request) ? $this->doctorItems($directory) : [];
 
         return ApiResponse::create($data);
@@ -452,12 +463,17 @@ class FlexApiController extends AbstractApiController
             return [];
         }
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
+        $indexFields = method_exists($directory, 'getIndexFields') ? $directory->getIndexFields() : [];
 
         // `selectable`: whether `fields=` would return the field as a column for this caller, the answer the column
-        // chooser needs (it does not follow `filter`, which `filter: false` turns off).
-        return array_map(static function (array $entry) use ($info, $mayRead): array {
+        // chooser needs (it does not follow `filter`, which `filter: false` turns off). `index`: the value is kept in
+        // the directory index, so filters and sorting on it load no objects.
+        return array_map(static function (array $entry) use ($info, $mayRead, $indexFields): array {
             $entry = $info['access']->restrictEntry($entry, $mayRead);
             $entry['selectable'] = $info['access']->canSelect((string) ($entry['name'] ?? ''), $mayRead);
+            if (in_array((string) ($entry['name'] ?? ''), $indexFields, true)) {
+                $entry['index'] = true;
+            }
 
             return $entry;
         }, DirectoryFields::describe(
@@ -528,7 +544,8 @@ class FlexApiController extends AbstractApiController
             $resolved = static fn (string $name): ?array => null;
         }
         if (in_array($type, self::DEDICATED_WRITE_ONLY_TYPES, true)) {
-            $access = $access->onlyListColumns();
+            // Relation fields stay usable as filters there (a group's members), each still behind its own rules.
+            $access = $access->onlyListColumns(array_keys($this->relationFields($directory)));
         }
 
         return $this->fieldInfo[$type] = ['access' => $access, 'flat' => $flat, 'resolved' => $resolved];
@@ -545,7 +562,10 @@ class FlexApiController extends AbstractApiController
     private function securityCheck(ServerRequestInterface $request): callable
     {
         $user = $this->getUser($request);
-        $allows = fn (string $action): bool => $this->scopeAllows($request, $action) && $this->hasPermission($user, $action);
+        // A super admin passes `admin.super` / `api.super` rules, as requireSuper() lets it through the dedicated
+        // controllers that gate the same fields (an account's groups); other actions need the account's own grant.
+        $allows = fn (string $action): bool => $this->scopeAllows($request, $action)
+            && ($this->hasPermission($user, $action) || (in_array($action, ['admin.super', 'api.super'], true) && $this->isSuperAdmin($user)));
 
         $resolve = static function (array $actions, string $op) use (&$resolve, $allows): bool {
             $count = $left = count($actions);
@@ -686,9 +706,14 @@ class FlexApiController extends AbstractApiController
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
         $mediaColumns = $this->listMediaColumns($directory, $columns);
 
+        // Relation columns get their stubs, a list without columns (only for `read`) every relation field.
+        $relationFields = $this->visibleRelationFields($directory, $access, $listFields !== [] ? array_map('strval', $listFields) : ($mayRead && !$access->hasFailed() ? null : []));
+        $related = $this->relationData($directory, $objects, $relationFields, $request, $this->includeNames($request, $relationFields));
+
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $access, $mayRead);
+            $row = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $access, $mayRead);
+            $data[] = array_merge($row, $related[(string) $object->getKey()] ?? []);
         }
 
         return ApiResponse::paginated(
@@ -942,7 +967,7 @@ class FlexApiController extends AbstractApiController
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
         }
 
-        return $this->respondWithEtag($this->serializeObject($object));
+        return $this->respondWithEtag($this->objectBody($directory, $object, $request), 200, [], $this->objectEtag($object));
     }
 
     /**
@@ -967,6 +992,8 @@ class FlexApiController extends AbstractApiController
             $draft = null;
         }
 
+        $this->assertRelationChangesAllowed($directory, null, $body, $request);
+
         try {
             $object = $this->createObjectFromRequest($directory, $body);
             $object->save();
@@ -985,7 +1012,7 @@ class FlexApiController extends AbstractApiController
         $key = $object->getKey();
 
         return ApiResponse::create(
-            $this->serializeObject($object),
+            $this->objectBody($directory, $object, $request),
             201,
             array_merge(
                 ['Location' => $this->getApiBaseUrl() . '/flex-objects/' . $type . '/' . $key],
@@ -1088,10 +1115,10 @@ class FlexApiController extends AbstractApiController
         }
 
         // ETag validation
-        $currentEtag = $this->generateEtag($this->serializeObject($object));
-        $this->validateEtag($request, $currentEtag);
+        $this->validateEtag($request, $this->objectEtag($object));
 
         $body = $this->withoutStorageFields($this->getRequestBody($request));
+        $this->assertRelationChangesAllowed($directory, $object, $body, $request);
 
         try {
             // Diff the incoming media-field values against what's stored so core
@@ -1111,9 +1138,10 @@ class FlexApiController extends AbstractApiController
         $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
 
         return $this->respondWithEtag(
-            $this->serializeObject($object),
+            $this->objectBody($directory, $object, $request),
             200,
             ['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':update:' . $key],
+            $this->objectEtag($object),
         );
     }
 
@@ -1277,6 +1305,7 @@ class FlexApiController extends AbstractApiController
                     $this->fireAdminEvent('onAdminAfterDelete', ['object' => $object]);
                     $invalidates[] = 'flex-objects:' . $type . ':delete:' . $key;
                 } else {
+                    $this->assertRelationChangesAllowed($directory, $object, $data, $request);
                     $object->update($data, $this->collectRemovedMediaFiles($object, $data));
                     $object->save();
                     $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);

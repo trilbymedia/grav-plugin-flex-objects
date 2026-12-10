@@ -140,11 +140,14 @@ final class FieldAccess
 
     /**
      * The same allowlist held to the list columns, for the account and group directories: no other field, and no
-     * detail relation, opens a filter or a sort there.
+     * detail relation, opens a filter or a sort there. The fields in `$keep` (their relation fields, which a group's
+     * members panel filters by) stay as they are, still blocked where a rule blocks them.
+     *
+     * @param list<string> $keep
      */
-    public function onlyListColumns(): self
+    public function onlyListColumns(array $keep = []): self
     {
-        $columns = array_fill_keys($this->listColumns, true);
+        $columns = array_fill_keys([...$this->listColumns, ...$keep], true);
 
         return new self(
             array_intersect_key($this->leaves, $columns),
