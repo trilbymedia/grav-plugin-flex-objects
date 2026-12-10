@@ -360,16 +360,29 @@ trait ServesRelations
     }
 
     /**
-     * The ETag of an object: the data the caller gets back, without `__label` and `__related`, so a label changed
-     * elsewhere never makes a save fail its If-Match check. Used for both the ETag header and the check.
-     *
-     * It is worked out from what the caller may read, not from the stored data: a hash over a field the caller can
-     * not read would let them guess its value one try at a time. A change to such a field is no conflict either,
-     * since an update only writes the fields it is sent and leaves the others as they are.
+     * The ETag of an object: a keyed hash (HMAC with the site's own secret) of its stored data, its key and the data the
+     * caller gets back. It changes with every stored change, also to a field the caller can not read (a save from an
+     * older view then conflicts instead of writing over it), and with the caller's view, while a caller who does not
+     * know the key can't use it to guess a value it is not sent. `__label` and `__related` are not in it, so a label
+     * changed elsewhere never makes a save fail its If-Match check. Used for both the ETag header and the check.
      */
     private function objectEtag(FlexDirectory $directory, FlexObjectInterface $object, ServerRequestInterface $request): string
     {
-        return $this->generateEtag($this->readableObjectData($directory, $object, $request));
+        $data = $object->jsonSerialize();
+        $view = $this->generateEtag($this->readableObjectData($directory, $object, $request));
+        $json = json_encode([$directory->getFlexType(), (string) $object->getKey(), is_array($data) ? $data : [], $view], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
+
+        return substr(hash_hmac('sha256', (string) $json, self::etagKey()), 0, 32);
+    }
+
+    /**
+     * The key of {@see objectEtag()}: derived from the site's secret, so it is never the secret itself.
+     */
+    private static function etagKey(): string
+    {
+        static $key = null;
+
+        return $key ??= hash_hmac('sha256', 'flex-objects:etag', \Grav\Common\Security::getNonceKey());
     }
 
     /**

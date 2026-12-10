@@ -1328,10 +1328,12 @@ class FlexApiController extends AbstractApiController
             $draft = null;
         }
 
+        // A relation it may not set refuses the write (403); any other field it may not write is left out.
         $this->assertRelationChangesAllowed($directory, null, $body, $request);
+        $body = $this->writableBody($directory, $body, [], $request);
 
         try {
-            $object = $this->createObjectFromRequest($directory, $body);
+            $object = $this->withFieldDecisions($request, fn () => $this->createObjectFromRequest($directory, $body));
             $object->save();
         } catch (\Exception $e) {
             throw $this->saveFailure('Failed to create object: ', $e);
@@ -1372,6 +1374,99 @@ class FlexApiController extends AbstractApiController
     private function createObjectFromRequest(FlexDirectory $directory, array $data): FlexObjectInterface
     {
         return $directory->createObject($this->withoutObjectKey($directory, $this->withoutStorageFields($data)), '', true);
+    }
+
+    /**
+     * A create or update body as this caller may write it ({@see FieldAccess::writable()}): no field it may not write,
+     * and the values it is not sent kept where an array it sends back would replace them. A list it changes in a way
+     * that leaves its hidden values without an owner answers 422.
+     *
+     * @param array<string, mixed> $body
+     * @param array<array-key, mixed> $stored
+     * @return array<string, mixed>
+     */
+    private function writableBody(FlexDirectory $directory, array $body, array $stored, ServerRequestInterface $request): array
+    {
+        try {
+            return $this->fieldInfo($directory, $request)['access']->writable($body, $stored);
+        } catch (FieldWriteConflict $e) {
+            throw new \Grav\Plugin\Api\Exceptions\ValidationException($e->getMessage(), [['field' => $e->field, 'message' => $e->getMessage()]]);
+        }
+    }
+
+    /**
+     * Update an object with a {@see writableBody()}. Core's filter drops a value the caller may not write from inside
+     * an array it sends (a list entry's field behind a `security@` rule), so the stored values the merge kept there are
+     * put back after it.
+     *
+     * @param array<string, mixed> $body
+     * @param array<array-key, mixed> $files
+     */
+    private function updateObject(FlexDirectory $directory, FlexObjectInterface $object, array $body, array $files, ServerRequestInterface $request): void
+    {
+        $object->update($body, $files);
+        if (!method_exists($object, 'setNestedProperty') || !method_exists($object, 'getNestedProperty')) {
+            return;
+        }
+        foreach ($this->fieldInfo($directory, $request)['access']->keptValues($body) as $path => $value) {
+            $parent = substr($path, 0, (int) strrpos($path, '.'));
+            if (is_array($object->getNestedProperty($parent))) {
+                $object->setNestedProperty($path, $value);
+            }
+        }
+    }
+
+    /**
+     * The data an object has stored, as an update merges into it.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function storedData(FlexObjectInterface $object): array
+    {
+        $data = $object->jsonSerialize();
+
+        return is_array($data) ? $data : [];
+    }
+
+    /**
+     * Initialise the object's own blueprint, which core's validation of an update uses, with the caller's field
+     * decisions ({@see withFieldDecisions()}). Done before anything else asks the object for it.
+     */
+    private function prepareObjectBlueprint(FlexObjectInterface $object, ServerRequestInterface $request): void
+    {
+        if (method_exists($object, 'getBlueprint')) {
+            $this->withFieldDecisions($request, static fn () => $object->getBlueprint());
+        }
+    }
+
+    /**
+     * Run core's part of a write (initialising the blueprint, validating, filtering) with Grav's current user standing
+     * in for the caller, whose `authorize()` answers with {@see securityCheck()}: core's `security@` check on the
+     * fields then agrees with what the API shows the caller and lets it write, and never drops a field the caller was
+     * shown. Grav's own user is back as soon as it returns.
+     *
+     * @template T
+     * @param callable(): T $run
+     * @return T
+     */
+    private function withFieldDecisions(ServerRequestInterface $request, callable $run): mixed
+    {
+        $grav = $this->grav;
+        $had = isset($grav['user']);
+        $previous = $had ? $grav['user'] : null;
+        $check = $this->securityCheck($request);
+        $stand = FieldDecisionUser::of($previous instanceof UserInterface ? $previous : null, static fn (string $action): bool => $check($action));
+
+        unset($grav['user']);
+        $grav['user'] = $stand;
+        try {
+            return $run();
+        } finally {
+            unset($grav['user']);
+            if ($had) {
+                $grav['user'] = $previous;
+            }
+        }
     }
 
     /**
@@ -1504,11 +1599,14 @@ class FlexApiController extends AbstractApiController
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
         }
 
+        $this->prepareObjectBlueprint($object, $request);
+
         // ETag validation
         $this->validateEtag($request, $this->objectEtag($directory, $object, $request));
 
         $body = $this->withoutObjectKey($directory, $this->withoutStorageFields($this->getRequestBody($request)));
         $this->assertRelationChangesAllowed($directory, $object, $body, $request);
+        $body = $this->writableBody($directory, $body, $this->storedData($object), $request);
 
         try {
             // Diff the incoming media-field values against what's stored so core
@@ -1517,7 +1615,7 @@ class FlexApiController extends AbstractApiController
             // leaves the file orphaned on disk — admin-next has no form-flash
             // delete queue like classic admin's FlexForm::submit().
             $removedFiles = $this->collectRemovedMediaFiles($object, $body);
-            $object->update($body, $removedFiles);
+            $this->updateObject($directory, $object, $body, $removedFiles, $request);
             $object->save();
         } catch (\Exception $e) {
             throw $this->saveFailure('Failed to update object: ', $e);
@@ -1742,8 +1840,10 @@ class FlexApiController extends AbstractApiController
                         continue;
                     }
                 } else {
+                    $this->prepareObjectBlueprint($object, $request);
                     $this->assertRelationChangesAllowed($directory, $object, $data, $request);
-                    $object->update($data, $this->collectRemovedMediaFiles($object, $data));
+                    $write = $this->writableBody($directory, $data, $this->storedData($object), $request);
+                    $this->updateObject($directory, $object, $write, $this->collectRemovedMediaFiles($object, $write), $request);
                     $object->save();
                     $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
                     $invalidates[] = 'flex-objects:' . $type . ':update:' . $key;
