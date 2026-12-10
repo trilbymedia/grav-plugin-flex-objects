@@ -1127,7 +1127,7 @@ class FlexApiController extends AbstractApiController
         foreach (array_keys(reset($maps) ?: []) as $key) {
             foreach ($filters as $field => $conditions) {
                 $value = $access->columnValue((string) $field, $maps[$field][$key] ?? null);
-                if (!ListFilters::matches($value, $conditions, $access->kind((string) $field) === 'boolean')) {
+                if (!ListFilters::matches($value, $conditions, $access->isBoolean((string) $field))) {
                     continue 2;
                 }
             }
@@ -2841,7 +2841,7 @@ class FlexApiController extends AbstractApiController
                 $field = (string) $field;
                 // The value as a column would return it: an array without the blocked paths inside it.
                 $value = $access->columnValue($field, $this->comparedValue($object, $field, $relations[$field] ?? null));
-                if (!ListFilters::matches($value, $conditions, $access->kind($field) === 'boolean')) {
+                if (!ListFilters::matches($value, $conditions, $access->isBoolean($field))) {
                     return false;
                 }
             }

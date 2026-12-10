@@ -25,6 +25,7 @@ class PushDownFieldAccessTest extends PushDownTestCase
     tax_id: { type: text, 'security@': admin.tax }
     pin: { type: password }
     code: { type: text }
+    featured: { type: toggle, filter: false }
 
 YAML;
 
@@ -38,7 +39,7 @@ YAML;
         $config = [
             'admin' => [
                 'permissions' => ['flex.books' => ['type' => 'crudpl']],
-                'list' => ['fields' => ['title' => ['link' => 'edit'], 'published' => null]],
+                'list' => ['fields' => ['title' => ['link' => 'edit'], 'published' => null, 'featured' => null]],
                 'export' => ['enabled' => true],
             ],
             'data' => ['search' => ['fields' => ['title', 'tax_id', 'pin', 'status', 'key']]],
@@ -58,6 +59,10 @@ YAML;
                 'pin' => (string)(9000 + $i),
                 'code' => (string)($i % 7),
             ];
+            // Set on some rows only: an empty toggle matches `0` as a stored false does.
+            if ($i % 4 < 2) {
+                $rows["b{$i}"]['featured'] = $i % 4 === 0;
+            }
         }
         self::seed('books', $rows);
     }
@@ -77,6 +82,8 @@ YAML;
         yield 'filter on a password' => ['books', ['filters' => ['pin' => '9001']] + $page];
         yield 'filter on a forbidden name' => ['books', ['filters' => ['hashed_password' => ['contains' => '$'], 'password' => 'x']] + $page];
         yield 'filter on a column and a guarded field' => ['books', ['filters' => ['published' => '1', 'tax_id' => 'SE-99']] + $page];
+        yield 'filter on a yes/no column with `filter: false`' => ['books', ['filters' => ['featured' => '0']] + $page];
+        yield 'filter on a yes/no column with `filter: false`, as a word' => ['books', ['filters' => ['featured' => ['in' => ['no', 'maybe']]]] + $page];
         yield 'filter on a field that is not a column' => ['books', ['filters' => ['status' => 'open']] + $page];
         yield 'sort by a guarded field' => ['books', ['sort' => 'tax_id', 'order' => 'desc'] + $page];
         yield 'sort by a password' => ['books', ['sort' => 'pin'] + $page];

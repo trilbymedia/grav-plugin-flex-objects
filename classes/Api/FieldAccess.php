@@ -66,6 +66,7 @@ final class FieldAccess
      * @param array<string, true> $relationKeys Fields another directory's `admin.list.detail` matches its rows by.
      * @param bool $failed The blueprint could not be initialised: no array value is returned.
      * @param bool $blind Not even the blueprint's fields could be read: everything but the key is blocked.
+     * @param array<string, true> $booleans Leaves whose field type stores a yes/no value, whatever their `filter`.
      */
     private function __construct(
         private readonly array $leaves,
@@ -75,6 +76,7 @@ final class FieldAccess
         private readonly array $relationKeys = [],
         private readonly bool $failed = false,
         private readonly bool $blind = false,
+        private readonly array $booleans = [],
     ) {
     }
 
@@ -94,10 +96,14 @@ final class FieldAccess
         $leaves = array_fill_keys(array_keys($leaves), null);
 
         $selectable = [];
+        $booleans = [];
         foreach ($described as $entry) {
             $name = (string) ($entry['name'] ?? '');
             if (array_key_exists($name, $leaves) && is_string($entry['filter'] ?? null)) {
                 $leaves[$name] = $entry['filter'];
+            }
+            if (array_key_exists($name, $leaves) && DirectoryFields::filterKind((string) ($entry['type'] ?? 'text'), [], true) === 'boolean') {
+                $booleans[$name] = true;
             }
             if ($name !== '' && !in_array((string) ($entry['type'] ?? 'text'), self::NO_COLUMN_TYPES, true)) {
                 $selectable[$name] = true;
@@ -112,7 +118,7 @@ final class FieldAccess
             }
         }
 
-        return new self($leaves, $listColumns, $blocked, $selectable, array_fill_keys($relationKeys, true));
+        return new self($leaves, $listColumns, $blocked, $selectable, array_fill_keys($relationKeys, true), booleans: $booleans);
     }
 
     /**
@@ -257,6 +263,15 @@ final class FieldAccess
     public function kind(string $name): ?string
     {
         return $this->leaves[$name] ?? null;
+    }
+
+    /**
+     * Whether the field's type stores a yes/no value, so `0`/`no` match a stored false and an empty value. Follows the
+     * type, not `filter`: a list column with `filter: false` is still matched as database storage matches it.
+     */
+    public function isBoolean(string $name): bool
+    {
+        return isset($this->booleans[$name]);
     }
 
     public function isListColumn(string $name): bool
