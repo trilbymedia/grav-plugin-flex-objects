@@ -25,8 +25,9 @@
     * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
-    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, or fields `security@` hides, and `fields=` outside the list columns needs `read`. An invalid sort value uses the default order
-    * Exports leave out password and 2FA fields, account credentials and fields `security@` hides
+    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, or fields `security@` hides, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
+    * Exports, and lists of a directory without `admin.list.fields`, leave out password and 2FA fields, account credentials and fields `security@` hides
+    * The sidebar badge counts from the index, like the overview and `/count`, so it no longer hides unpublished objects
     * An explicit deny on `flex.<type>.<action>` is no longer overridden by the old `admin.flex-object.<action>` grant
     * CSV exports also guard cells that start with a newline or spaces before a formula character
     * Value filters on non-toggle fields no longer match empty values (a country `no` or `0` matched every empty field), and stored `true`/`false` strings work for toggles

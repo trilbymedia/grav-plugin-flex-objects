@@ -1046,10 +1046,11 @@ class FlexObjectsPlugin extends Plugin
                 continue;
             }
 
-            // Get object count
+            // Object count from the index, like the overview and the badge endpoint: no object is loaded and the
+            // site's publish filter does not apply.
             $count = null;
             try {
-                $count = $directory->getCollection()->count();
+                $count = $directory->getIndex()->count();
             } catch (\Exception $e) {
                 // Non-critical
             }
@@ -1099,6 +1100,8 @@ class FlexObjectsPlugin extends Plugin
                 'label'     => 'PLUGIN_FLEX_OBJECTS.COLLECTIONS',
                 'icon'      => 'fa-layer-group',
                 'route'     => '/flex-objects',
+                // The directories below it live under /flex-objects/<type>; only the overview itself lights it up.
+                'exact'     => true,
                 'priority'  => ($topPriority ?? 0) + 1,
                 'authorize' => array_values(array_unique(array_merge(['api.config.write'], ...$listRules))),
             ];

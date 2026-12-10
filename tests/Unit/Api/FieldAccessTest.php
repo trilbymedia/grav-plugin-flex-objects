@@ -49,11 +49,11 @@ class FieldAccessTest extends TestCase
         $access = $this->access();
 
         foreach (['title', 'published', 'year', 'status', 'key', 'id', 'photo'] as $name) {
-            self::assertTrue($access->canFilter($name), $name);
+            self::assertTrue($access->canFilter($name, true), $name);
         }
         // Not filterable (`filter: false`), secret, hidden by `security@`, or unknown.
         foreach (['notes', 'pin', 'otp', 'internal', 'header.reset', 'bogus', 'hashed_password', 'twofa_secret'] as $name) {
-            self::assertFalse($access->canFilter($name), $name);
+            self::assertFalse($access->canFilter($name, true), $name);
         }
     }
 
@@ -63,11 +63,11 @@ class FieldAccessTest extends TestCase
         $access = $this->access(['title', 'pin', 'otp', 'hashed_password', 'profile.twofa_secret', 'activation_token', 'reset']);
 
         foreach (['pin', 'otp', 'hashed_password', 'profile.twofa_secret', 'activation_token', 'reset'] as $name) {
-            self::assertFalse($access->canFilter($name), $name);
-            self::assertFalse($access->canSort($name), $name);
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
             self::assertFalse($access->canSelect($name, true), $name);
         }
-        self::assertTrue($access->canFilter('title'));
+        self::assertTrue($access->canFilter('title', true));
     }
 
     #[Test]
@@ -76,10 +76,10 @@ class FieldAccessTest extends TestCase
         $access = $this->access();
 
         foreach (['title', 'year', 'key', 'storage_key', 'storage_timestamp', 'updated_timestamp', 'created_timestamp'] as $name) {
-            self::assertTrue($access->canSort($name), $name);
+            self::assertTrue($access->canSort($name, true), $name);
         }
         foreach (['length(hashed_password)', 'lower(title)', 'title)', 'hashed_password', 'twofa_secret', 'reset', 'activation_token', 'bogus', '', 'a b', 'title;x', '../title'] as $name) {
-            self::assertFalse($access->canSort($name), $name);
+            self::assertFalse($access->canSort($name, true), $name);
         }
     }
 
@@ -102,13 +102,13 @@ class FieldAccessTest extends TestCase
     {
         $access = FieldAccess::listColumnsOnly(['username', 'email']);
 
-        self::assertTrue($access->canFilter('username'));
-        self::assertTrue($access->canFilter('key'));
-        self::assertTrue($access->canSort('email'));
-        self::assertTrue($access->canSort('key'));
+        self::assertTrue($access->canFilter('username', true));
+        self::assertTrue($access->canFilter('key', true));
+        self::assertTrue($access->canSort('email', true));
+        self::assertTrue($access->canSort('key', true));
         foreach (['twofa_secret', 'hashed_password', 'access', 'groups', 'reset'] as $name) {
-            self::assertFalse($access->canFilter($name), $name);
-            self::assertFalse($access->canSort($name), $name);
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
             self::assertFalse($access->canSelect($name, true), $name);
         }
     }
@@ -119,7 +119,7 @@ class FieldAccessTest extends TestCase
         $access = $this->access();
         $entries = [];
         foreach (self::FIELDS as $name => $field) {
-            $entries[$name] = $access->restrictEntry(['name' => $name, 'type' => $field['type'], 'filter' => 'text', 'sortable' => true]);
+            $entries[$name] = $access->restrictEntry(['name' => $name, 'type' => $field['type'], 'filter' => 'text', 'sortable' => true], true);
         }
 
         self::assertNull($entries['pin']['filter']);
@@ -127,6 +127,46 @@ class FieldAccessTest extends TestCase
         self::assertNull($entries['internal']['filter']);
         self::assertNull($entries['header.reset']['filter']);
         self::assertSame('text', $entries['title']['filter']);
+    }
+
+    #[Test]
+    public function a_list_only_caller_filters_and_sorts_on_the_list_columns_alone(): void
+    {
+        $access = $this->access(['title', 'photo']);
+
+        // The list columns, the key and the timestamps still work without `read`.
+        self::assertTrue($access->canFilter('title', false));
+        self::assertTrue($access->canFilter('key', false));
+        self::assertTrue($access->canFilter('id', false));
+        self::assertTrue($access->canSort('title', false));
+        foreach (FieldAccess::SORT_PROPERTIES as $name) {
+            self::assertTrue($access->canSort($name, false), $name);
+        }
+        // Other filterable fields take `read`, the rule `fields=` follows.
+        foreach (['published', 'year', 'status'] as $name) {
+            self::assertFalse($access->canFilter($name, false), $name);
+            self::assertFalse($access->canSort($name, false), $name);
+            self::assertTrue($access->canFilter($name, true), $name);
+            self::assertTrue($access->canSort($name, true), $name);
+        }
+        // `read` never opens what the allowlist blocks.
+        foreach (['pin', 'otp', 'internal', 'bogus'] as $name) {
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canFilter($name, false), $name);
+        }
+    }
+
+    #[Test]
+    public function the_metadata_offers_a_list_only_caller_a_filter_on_the_list_columns_alone(): void
+    {
+        $access = $this->access(['title']);
+        $entry = static fn (string $name): array => ['name' => $name, 'filter' => 'text', 'sortable' => true];
+
+        self::assertSame('text', $access->restrictEntry($entry('title'), false)['filter']);
+        self::assertTrue($access->restrictEntry($entry('title'), false)['sortable']);
+        self::assertNull($access->restrictEntry($entry('year'), false)['filter']);
+        self::assertFalse($access->restrictEntry($entry('year'), false)['sortable']);
+        self::assertSame('text', $access->restrictEntry($entry('year'), true)['filter']);
     }
 
     #[Test]

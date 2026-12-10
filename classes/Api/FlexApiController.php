@@ -427,7 +427,7 @@ class FlexApiController extends AbstractApiController
         $this->primeAdminLanguages($request);
 
         $data = $this->serializeDirectoryMetadata($directory, $user, $request);
-        $data['fields'] = $this->describeFields($directory);
+        $data['fields'] = $this->describeFields($directory, $this->hasFlexPermission($request, $directory, 'read'));
         $data['can'] = $this->directoryCapabilities($directory, $user, $request);
         $data['export']['enabled'] = $data['can']['export'];
         $data['export']['formats'] = $data['can']['export'] ? ExportWriter::FORMATS : [];
@@ -441,16 +441,18 @@ class FlexApiController extends AbstractApiController
      * Every data field of the directory, flattened in form order, for the Admin2 filter bar and column chooser.
      * Secret fields and the ones `security@` takes away from the current user are listed without a filter.
      *
+     * Without `read` only the list columns keep a filter, since those are all a list-only caller can filter or sort by.
+     *
      * @return list<array<string, mixed>>
      */
-    private function describeFields(FlexDirectory $directory): array
+    private function describeFields(FlexDirectory $directory, bool $mayRead): array
     {
         $info = $this->fieldInfo($directory);
         if ($info['flat'] === []) {
             return [];
         }
 
-        return array_map([$info['full'], 'restrictEntry'], DirectoryFields::describe(
+        return array_map(static fn (array $entry): array => $info['full']->restrictEntry($entry, $mayRead), DirectoryFields::describe(
             $info['flat'],
             $info['resolved'],
             (array) ($directory->getConfig('admin.list.fields') ?? []),
@@ -594,7 +596,7 @@ class FlexApiController extends AbstractApiController
         $defaultPerPage = isset($listOptions['per_page']) ? (int) $listOptions['per_page'] : null;
         $pagination = $this->getPagination($request, $defaultPerPage);
 
-        $collection = $this->viewCollection($directory, $request->getQueryParams());
+        $collection = $this->viewCollection($directory, $request->getQueryParams(), $this->hasFlexPermission($request, $directory, 'read'));
 
         $total = $collection->count();
 
@@ -607,10 +609,11 @@ class FlexApiController extends AbstractApiController
         $listFields = array_keys($columns);
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
         $mediaColumns = $this->listMediaColumns($directory, $columns);
+        $fieldAccess = $this->fieldInfo($directory)['full'];
 
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns);
+            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $fieldAccess);
         }
 
         return ApiResponse::paginated(
@@ -667,8 +670,9 @@ class FlexApiController extends AbstractApiController
      * for the list and the export, with the directory's default ordering when the request names none.
      *
      * @param array<string, mixed> $query
+     * @param bool $mayRead The caller has `read`; without it filters and sort are limited to the list columns.
      */
-    private function viewCollection(FlexDirectory $directory, array $query): FlexCollectionInterface
+    private function viewCollection(FlexDirectory $directory, array $query, bool $mayRead): FlexCollectionInterface
     {
         $listOptions = $directory->getConfig('admin.list.options') ?? [];
 
@@ -677,7 +681,7 @@ class FlexApiController extends AbstractApiController
         // The sort field is checked against the fields the caller may use; anything else (a secret, an expression
         // such as `length(hashed_password)`, an unknown name) falls back to the directory's default order.
         $sortField = $query['sort'] ?? null;
-        if (!is_string($sortField) || $sortField === '' || !$this->fieldInfo($directory)['access']->canSort($sortField)) {
+        if (!is_string($sortField) || $sortField === '' || !$this->fieldInfo($directory)['access']->canSort($sortField, $mayRead)) {
             $sortField = null;
         }
         $sortOrder = strtolower((string) ($query['order'] ?? ''));
@@ -692,7 +696,7 @@ class FlexApiController extends AbstractApiController
         $keys = $this->parseKeys($query['keys'] ?? null);
         $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
 
-        $filters = $this->knownFilters($directory, ListFilters::parse($query['filters'] ?? []));
+        $filters = $this->knownFilters($directory, ListFilters::parse($query['filters'] ?? []), $mayRead);
         if ($filters) {
             $collection = $this->applyFilters($collection, $filters, $directory);
         }
@@ -737,14 +741,15 @@ class FlexApiController extends AbstractApiController
 
     /**
      * Keep the filters on fields the caller may filter by: the data fields the filter bar offers (not password, 2FA,
-     * media or editor fields, `filter: false`, or fields `security@` takes away) and the configured list columns.
-     * Anything else is ignored, not an error, and must not empty the list; it is also never evaluated, which would
-     * make it an oracle on values the caller may not read.
+     * media or editor fields, `filter: false`, or fields `security@` takes away) and the configured list columns; a
+     * caller without `read` is held to the list columns, like `fields=`. Anything else is ignored, not an error, and
+     * must not empty the list; it is also never evaluated, which would make it an oracle on values the caller may not
+     * read.
      *
      * @param array<string, array<string, mixed>> $filters
      * @return array<string, array<string, mixed>>
      */
-    private function knownFilters(FlexDirectory $directory, array $filters): array
+    private function knownFilters(FlexDirectory $directory, array $filters, bool $mayRead): array
     {
         if ($filters === []) {
             return [];
@@ -752,7 +757,7 @@ class FlexApiController extends AbstractApiController
 
         $access = $this->fieldInfo($directory)['access'];
         foreach (array_keys($filters) as $field) {
-            if (!$access->canFilter((string) $field)) {
+            if (!$access->canFilter((string) $field, $mayRead)) {
                 unset($filters[$field]);
             }
         }
@@ -1017,7 +1022,7 @@ class FlexApiController extends AbstractApiController
         $exportAccess = $this->fieldInfo($directory)['full'];
 
         $rows = [];
-        foreach ($this->viewCollection($directory, $query) as $object) {
+        foreach ($this->viewCollection($directory, $query, true) as $object) {
             $data = $object->jsonSerialize();
             $rows[$object->getKey()] = is_array($data) ? $exportAccess->stripRow($data) : [];
         }
@@ -2295,7 +2300,7 @@ class FlexApiController extends AbstractApiController
         return $object->getProperty($field);
     }
 
-    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail = null, array $mediaColumns = []): array
+    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail, array $mediaColumns, FieldAccess $fieldAccess): array
     {
         $data = ['key' => $object->getKey()];
 
@@ -2329,10 +2334,10 @@ class FlexApiController extends AbstractApiController
                 }
             }
         } else {
-            // No list config — return all data
+            // No list config: all the data, minus the secret and hidden fields every other endpoint leaves out.
             $all = $object->jsonSerialize();
             if (is_array($all)) {
-                $data = array_merge($data, $all);
+                $data = array_merge($data, $fieldAccess->stripRow($all));
             }
         }
 

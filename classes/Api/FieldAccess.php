@@ -20,6 +20,9 @@ use function is_string;
  *  - the directory's `admin.list.fields` columns,
  *  - for sorting only, the storage and timestamp properties in {@see SORT_PROPERTIES}.
  *
+ * A caller with `list` but not `read` is held to the same limit `fields=` has: filters and sort only take the directory's
+ * list columns (plus the key and, for sorting, the {@see SORT_PROPERTIES}); every other allowed field needs `read`.
+ *
  * Fields of type password or 2fa_secret and the names in {@see forbiddenNames()} are never allowed, at any depth.
  * The built-in account and group directories only ever allow their own list columns.
  */
@@ -162,15 +165,16 @@ final class FieldAccess
     }
 
     /**
-     * `filter` and `sortable` of a described field as the metadata reports it: a secret or hidden field has neither.
+     * `filter` and `sortable` of a described field as the metadata reports it: a secret or hidden field has neither,
+     * and a caller without `read` gets them only on the list columns, the fields they can actually filter and sort by.
      *
      * @param array<string, mixed> $entry
      * @return array<string, mixed>
      */
-    public function restrictEntry(array $entry): array
+    public function restrictEntry(array $entry, bool $mayRead): array
     {
         $name = (string) ($entry['name'] ?? '');
-        if (isset($this->secret[$name]) || isset($this->hidden[$name])) {
+        if (isset($this->secret[$name]) || isset($this->hidden[$name]) || (!$mayRead && !$this->isListColumn($name))) {
             $entry['filter'] = null;
             $entry['sortable'] = false;
         }
@@ -178,22 +182,29 @@ final class FieldAccess
         return $entry;
     }
 
-    public function canFilter(string $name): bool
+    /**
+     * @param bool $mayRead The caller has `read`. Without it only the list columns and the key can be filtered on.
+     */
+    public function canFilter(string $name, bool $mayRead): bool
     {
         if (in_array($name, ['key', 'id'], true)) {
             return true;
         }
 
-        return $this->isAllowed($name);
+        return $this->isAllowed($name) && ($mayRead || $this->isListColumn($name));
     }
 
-    public function canSort(string $name): bool
+    /**
+     * @param bool $mayRead The caller has `read`. Without it only the list columns, the key and the timestamps can be
+     *                      sorted by.
+     */
+    public function canSort(string $name, bool $mayRead): bool
     {
         if (!self::isPlainName($name) || self::isForbiddenName($name)) {
             return false;
         }
 
-        return in_array($name, self::SORT_PROPERTIES, true) || $this->isAllowed($name);
+        return in_array($name, self::SORT_PROPERTIES, true) || ($this->isAllowed($name) && ($mayRead || $this->isListColumn($name)));
     }
 
     /**

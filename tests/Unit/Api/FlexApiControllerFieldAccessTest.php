@@ -97,7 +97,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
     #[Test]
     public function the_metadata_reads_an_initialised_blueprint(): void
     {
-        $fields = $this->invoke('describeFields');
+        $fields = $this->invoke('describeFields', true);
         $byName = array_column($fields, null, 'name');
 
         self::assertTrue($this->initialised, 'The blueprint was never initialised.');
@@ -123,7 +123,7 @@ class FlexApiControllerFieldAccessTest extends TestCase
             'twofa_secret' => ['contains' => 'A'],
             'hashed_password' => ['contains' => '$'],
             'bogus' => ['eq' => '1'],
-        ]);
+        ], true);
 
         self::assertSame(['title', 'status', 'key'], array_keys($filters));
     }
@@ -135,18 +135,18 @@ class FlexApiControllerFieldAccessTest extends TestCase
 
         foreach (['length(hashed_password)', 'twofa_secret', 'reset', 'lower(title)', 'pin', 'tax_id', 'bogus', '..'] as $sort) {
             $this->sorted = [];
-            $this->invoke('viewCollection', ['sort' => $sort]);
+            $this->invoke('viewCollection', ['sort' => $sort], true);
             self::assertSame([['updated_timestamp' => 'desc']], $this->sorted, $sort);
         }
 
         $this->sorted = [];
-        $this->invoke('viewCollection', ['sort' => 'title', 'order' => 'DESC']);
+        $this->invoke('viewCollection', ['sort' => 'title', 'order' => 'DESC'], true);
         self::assertSame([['title' => 'desc']], $this->sorted);
 
         // Without a default order an unusable sort just leaves the collection as it is.
         $this->config['admin.list.options'] = [];
         $this->sorted = [];
-        $this->invoke('viewCollection', ['sort' => 'length(hashed_password)']);
+        $this->invoke('viewCollection', ['sort' => 'length(hashed_password)'], true);
         self::assertSame([], $this->sorted);
     }
 
@@ -212,6 +212,67 @@ class FlexApiControllerFieldAccessTest extends TestCase
 
         $csv = (string) $this->controller->export($this->request(['format' => 'csv']))->getBody();
         self::assertSame('key,title,published,status', trim(explode("\n", substr($csv, 3))[0]));
+    }
+
+    #[Test]
+    public function a_list_only_caller_filters_and_sorts_on_the_list_columns_alone(): void
+    {
+        $filters = $this->invoke('knownFilters', [
+            'title' => ['contains' => 'a'],
+            'published' => ['eq' => '1'],
+            'status' => ['eq' => 'open'],
+            'key' => ['eq' => 'x'],
+            'tax_id' => ['contains' => '9'],
+        ], false);
+        // `title` and `published` are list columns, `status` is not.
+        self::assertSame(['title', 'published', 'key'], array_keys($filters));
+
+        $this->sorted = [];
+        $this->invoke('viewCollection', ['sort' => 'status'], false);
+        self::assertSame([], $this->sorted);
+        $this->sorted = [];
+        $this->invoke('viewCollection', ['sort' => 'title'], false);
+        self::assertSame([['title' => 'asc']], $this->sorted);
+        $this->sorted = [];
+        $this->invoke('viewCollection', ['sort' => 'updated_timestamp', 'order' => 'desc'], false);
+        self::assertSame([['updated_timestamp' => 'desc']], $this->sorted);
+
+        // With `read` the same sort applies.
+        $this->sorted = [];
+        $this->invoke('viewCollection', ['sort' => 'status'], true);
+        self::assertSame([['status' => 'asc']], $this->sorted);
+    }
+
+    #[Test]
+    public function the_metadata_filter_is_null_for_fields_a_list_only_caller_cannot_filter_on(): void
+    {
+        $byName = array_column($this->invoke('describeFields', false), null, 'name');
+
+        // The list columns keep their filter, every other field loses it, secret ones included.
+        self::assertSame('text', $byName['title']['filter']);
+        self::assertSame('boolean', $byName['published']['filter']);
+        self::assertNull($byName['status']['filter']);
+        self::assertFalse($byName['status']['sortable']);
+        self::assertNull($byName['pin']['filter']);
+    }
+
+    #[Test]
+    public function a_list_without_columns_leaves_out_secret_and_hidden_fields(): void
+    {
+        $object = $this->createMock(FlexObject::class);
+        $object->method('getKey')->willReturn('k1');
+        $object->method('jsonSerialize')->willReturn([
+            'title' => 'Dune',
+            'pin' => '1234',
+            'tax_id' => 'SE-99',
+            'twofa_secret' => 'JBSWY3DPEHPK3PXP',
+            'header' => ['reset' => 'token', 'ok' => 'yes'],
+        ]);
+        $access = (new ReflectionMethod($this->controller, 'fieldInfo'))->invoke($this->controller, $this->directory)['full'];
+
+        $row = (new ReflectionMethod($this->controller, 'serializeForList'))->invoke($this->controller, $object, [], null, [], $access);
+
+        self::assertSame(['key' => 'k1', 'title' => 'Dune', 'header' => ['ok' => 'yes']], $row);
     }
 
     #[Test]
