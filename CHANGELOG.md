@@ -16,6 +16,8 @@
     * `bin/plugin flex-objects new <type>` writes a starter short-form blueprint, with `--storage` and `--enable`
     * New `flex_batch_objects` MCP tool
     * A "Collections" sidebar entry opens the directories overview, for anyone who may list a directory or save the plugin config
+    * A `database:` plugin setting (with its own Database section) for the one database behind database storage: SQLite by default, MySQL, MariaDB or PostgreSQL, a table prefix so two sites can share a database, and an optional named connection of the Database plugin. Nothing connects until a directory uses it
+    * The plugin creates its own tables (`flex_objects`, `flex_values`) on SQLite by itself and on server databases with `bin/plugin flex-objects db migrate`; `db status` shows the engine, the target without credentials and pending steps
 2. [](#improved)
     * The contacts sample is now a short-form blueprint, with the same permissions, storage, columns and search
     * README rewritten for the short form, Grav 2 and Admin2
@@ -24,7 +26,7 @@
     * A large batch names only the list and the action in `X-Invalidates`, so proxies do not reject the response header
     * Create responses also send a `flex-objects:<type>:create:<key>` invalidation tag
     * Directory metadata says per field whether the caller can show it as a list column (`selectable`), so the column chooser also offers fields with `filter: false`
-    * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
+    * Needs Grav 2.2.43 or later and PHP 8.3 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
     * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
     * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never decides the sort order, and only matches a filter when it holds plain values only, such as tags or checkboxes, on its values whatever its keys
