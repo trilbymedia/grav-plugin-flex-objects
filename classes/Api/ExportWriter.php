@@ -119,11 +119,22 @@ final class ExportWriter
     }
 
     /**
-     * Keep a spreadsheet from running a cell as a formula (CSV injection).
+     * Keep a spreadsheet from running a cell as a formula (CSV injection). A cell that starts with a formula
+     * character, or with a control or space character followed by one (importers strip those before reading the
+     * formula), gets a leading apostrophe. Plain numbers such as -5 or 3.2 are left alone.
      */
     private static function cell(string $value): string
     {
-        if ($value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true) && !is_numeric($value)) {
+        if ($value === '' || is_numeric($value)) {
+            return $value;
+        }
+
+        if (in_array($value[0], ["\t", "\r", "\n"], true)) {
+            return "'" . $value;
+        }
+
+        $first = ltrim($value, " \t\r\n\0\x0B\f")[0] ?? '';
+        if (in_array($first, ['=', '+', '-', '@'], true)) {
             return "'" . $value;
         }
 

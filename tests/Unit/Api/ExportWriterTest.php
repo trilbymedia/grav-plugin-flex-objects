@@ -43,6 +43,22 @@ class ExportWriterTest extends TestCase
     }
 
     #[Test]
+    public function newline_and_whitespace_led_formulas_are_guarded(): void
+    {
+        $cell = new \ReflectionMethod(ExportWriter::class, 'cell');
+        $guard = static fn (string $value): string => $cell->invoke(null, $value);
+
+        foreach (["\n=1+1", "\r\n@SUM(A1)", "\t=cmd", ' =HYPERLINK("http://evil")', "  \t+1+cmd|' /C calc'!A0", " \n-2+3", '=1+1', '@x', '-5+x'] as $payload) {
+            self::assertSame("'" . $payload, $guard($payload), json_encode($payload));
+        }
+
+        // Plain numbers, ordinary text and a hyphen inside text are left alone.
+        foreach (['-5', '3.2', '+7', '-0.5', '1e3', 'Dune', 'a=b', 'x-y', ' padded ', '', "line one\nline two"] as $plain) {
+            self::assertSame($plain, $guard($plain), json_encode($plain));
+        }
+    }
+
+    #[Test]
     public function json_and_yaml_keep_every_field_keyed_by_object(): void
     {
         $json = json_decode(ExportWriter::write('json', self::ROWS, []), true);
