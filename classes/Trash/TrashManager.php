@@ -13,6 +13,7 @@ use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\FolderStorage;
+use Grav\Plugin\FlexObjects\Migration\RowHash;
 use RuntimeException;
 use Throwable;
 use function array_diff;
@@ -783,9 +784,10 @@ final class TrashManager
     /**
      * After a restored object is saved, put back the bytes its data file had when it was deleted, so the file comes
      * back exactly as it was (pretty printing, YAML quoting and key order included) and not as the formatter writes it.
-     * The data is the same, as the trash row was read from those bytes. Kept only when the file has the same name as
-     * then (the directory's format did not change); its modification time stays the one the save gave it, so the
-     * index sees no change. A re-link of the object later in the restore saves it again as usual.
+     * Done only when the save wrote exactly the trashed data under the same key and to a file of the same name (the
+     * directory's format did not change): when a save listener or the object's own save changed a value or the key,
+     * the file the save wrote stays. Its modification time stays the one the save gave it, so the index sees no
+     * change. A re-link of the object later in the restore saves it again as usual.
      *
      * @param array<string, mixed> $entry
      */
@@ -795,8 +797,21 @@ final class TrashManager
         if ($original === null) {
             return;
         }
-        $file = $this->dataFileOf($directory->getStorage(), $object->getStorageKey());
+        $storageKey = (string)$object->getStorageKey();
+        if ($storageKey !== (string)($entry['storage_key'] ?? $entry['key']) || (string)$object->getKey() !== (string)$entry['key']) {
+            return;
+        }
+        $storage = $directory->getStorage();
+        $file = $this->dataFileOf($storage, $storageKey);
         if ($file === null || basename($file) !== basename($original)) {
+            return;
+        }
+        try {
+            $saved = $storage->readRows([$storageKey => null])[$storageKey] ?? null;
+            if (!is_array($saved) || RowHash::of($saved) !== RowHash::of(is_array($entry['row'] ?? null) ? $entry['row'] : [])) {
+                return;
+            }
+        } catch (Throwable) {
             return;
         }
         $bytes = @file_get_contents($original);

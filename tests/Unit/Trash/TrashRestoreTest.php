@@ -185,6 +185,35 @@ class TrashRestoreTest extends TrashTestCase
     }
 
     #[Test]
+    public function a_restore_keeps_what_a_save_listener_wrote_instead_of_the_old_bytes(): void
+    {
+        $this->seed();
+        $file = self::$root . '/data/books/hobbit/item.json';
+        file_put_contents($file, "{\n    \"title\":   \"The Hobbit\",\n    \"author\": \"tolkien\"\n}\n");
+        $this->directories['books']->clearCache();
+        $this->delete('books', 'hobbit');
+
+        $events = \Grav\Common\Grav::instance()['events'];
+        $stamp = static function (\RocketTheme\Toolbox\Event\Event $e): void {
+            if ($e['object']->getFlexType() === 'books') {
+                $e['object']->setNestedProperty('restored_by', 'listener');
+            }
+        };
+        $events->addListener('onFlexObjectBeforeSave', $stamp);
+        try {
+            $this->trash->restore('books', $this->entryOf('books', 'hobbit')['id']);
+        } finally {
+            $events->removeListener('onFlexObjectBeforeSave', $stamp);
+        }
+
+        $stored = json_decode((string) file_get_contents($file), true);
+        self::assertSame('listener', $stored['restored_by']);
+        self::assertSame('The Hobbit', $stored['title']);
+        $this->directories['books']->clearCache();
+        self::assertSame('listener', $this->get('books', 'hobbit')?->getNestedProperty('restored_by'));
+    }
+
+    #[Test]
     public function a_changed_single_relation_and_a_missing_referrer_are_skipped(): void
     {
         $this->seed();
