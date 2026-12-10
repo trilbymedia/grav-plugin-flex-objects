@@ -356,16 +356,39 @@ trait ServesRelations
         $fields = $this->visibleRelationFields($directory, $this->fieldInfo($directory, $request)['access']);
         $extra = $this->relationData($directory, [$object], $fields, $request, $this->includeNames($request, $fields));
 
-        return array_merge($this->serializeObject($object), $extra[(string) $object->getKey()] ?? []);
+        return array_merge($this->readableObjectData($directory, $object, $request), $extra[(string) $object->getKey()] ?? []);
     }
 
     /**
-     * The ETag of an object: its data without `__label` and `__related`, so a label changed elsewhere never makes a
-     * save fail its If-Match check. Used for both the ETag header and the check.
+     * The ETag of an object: the data the caller gets back, without `__label` and `__related`, so a label changed
+     * elsewhere never makes a save fail its If-Match check. Used for both the ETag header and the check.
+     *
+     * It is worked out from what the caller may read, not from the stored data: a hash over a field the caller can
+     * not read would let them guess its value one try at a time. A change to such a field is no conflict either,
+     * since an update only writes the fields it is sent and leaves the others as they are.
      */
-    private function objectEtag(FlexObjectInterface $object): string
+    private function objectEtag(FlexDirectory $directory, FlexObjectInterface $object, ServerRequestInterface $request): string
     {
-        return $this->generateEtag($this->serializeObject($object));
+        return $this->generateEtag($this->readableObjectData($directory, $object, $request));
+    }
+
+    /**
+     * An object's data as `show`, `create` and `update` return it: {@see serializeObject()} without the credentials,
+     * password fields and fields whose `security@` the caller fails, as the list endpoints leave them out. When the
+     * blueprint can not be initialised nobody can tell which fields those are, so only the list columns come back.
+     *
+     * @return array<string, mixed>
+     */
+    private function readableObjectData(FlexDirectory $directory, FlexObjectInterface $object, ServerRequestInterface $request): array
+    {
+        $access = $this->fieldInfo($directory, $request)['access'];
+        if ($access->hasFailed()) {
+            $columns = array_map('strval', array_keys((array) ($directory->getConfig('admin.list.fields') ?? [])));
+
+            return ['__meta' => $this->objectMeta($object)] + $this->serializeForList($object, $columns, null, [], $access, false);
+        }
+
+        return $access->stripRow($this->serializeObject($object));
     }
 
     /**

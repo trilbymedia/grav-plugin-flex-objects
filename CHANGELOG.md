@@ -89,6 +89,7 @@
     * `order[]=desc` in a list request no longer raises a PHP warning
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
     * An account holding only `api.super` now gets the fields guarded by `security@: admin.super` in directory metadata, as it does on every other route
+    * Object responses (`show`, `create`, `update`) leave out password and 2FA fields, account credentials and fields `security@` hides from the caller, as the list endpoints do; a save keeps those fields as stored, and the ETag covers only what the caller can read
 
 # v1.4.23
 ## 12/10/2026

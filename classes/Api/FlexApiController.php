@@ -1303,7 +1303,7 @@ class FlexApiController extends AbstractApiController
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
         }
 
-        return $this->respondWithEtag($this->objectBody($directory, $object, $request), 200, [], $this->objectEtag($object));
+        return $this->respondWithEtag($this->objectBody($directory, $object, $request), 200, [], $this->objectEtag($directory, $object, $request));
     }
 
     /**
@@ -1451,7 +1451,7 @@ class FlexApiController extends AbstractApiController
         }
 
         // ETag validation
-        $this->validateEtag($request, $this->objectEtag($object));
+        $this->validateEtag($request, $this->objectEtag($directory, $object, $request));
 
         $body = $this->withoutStorageFields($this->getRequestBody($request));
         $this->assertRelationChangesAllowed($directory, $object, $body, $request);
@@ -1477,7 +1477,7 @@ class FlexApiController extends AbstractApiController
             $this->objectBody($directory, $object, $request),
             200,
             ['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':update:' . $key],
-            $this->objectEtag($object),
+            $this->objectEtag($directory, $object, $request),
         );
     }
 

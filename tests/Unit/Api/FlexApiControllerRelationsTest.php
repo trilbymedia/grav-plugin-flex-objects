@@ -187,9 +187,9 @@ class FlexApiControllerRelationsTest extends TestCase
         [, $before, $response] = $this->call('show', ['type' => 'books', 'key' => 'hobbit']);
         $etag = trim($response->getHeaderLine('ETag'), '"');
 
-        // The ETag is the object's own data, as before relations existed.
+        // The ETag is the object's own data as the caller may read it, as before relations existed.
         $object = $this->directories['books']->getObject('hobbit');
-        self::assertSame(md5(json_encode($this->invoke('serializeObject', $object))), $etag);
+        self::assertSame(md5(json_encode($this->invoke('readableObjectData', $this->directories['books'], $object, $this->request()))), $etag);
 
         $this->site['authors']['rows']['tolkien']['name'] = 'John Ronald Reuel Tolkien';
         [, $after, $response] = $this->call('show', ['type' => 'books', 'key' => 'hobbit']);
