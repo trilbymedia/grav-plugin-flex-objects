@@ -184,6 +184,53 @@ class FlexApiControllerObjectResponseTest extends TrashTestCase
         }
     }
 
+    #[Test]
+    public function a_create_answers_with_the_key_the_storage_gave(): void
+    {
+        $this->seed();
+
+        // As in 1.4 the storage gives the key; a `key` in the body used to be saved as a stray property and come
+        // back as the object's key, so the key the answer named pointed at no object.
+        [$status, $body, $response] = $this->call('create', ['type' => 'books'], ['key' => 'emma', 'title' => 'Emma']);
+        self::assertSame(201, $status);
+        $key = $body['data']['key'];
+        self::assertNotSame('emma', $key);
+        self::assertStringEndsWith('/flex-objects/books/' . $key, $response->getHeaderLine('Location'));
+        self::assertArrayNotHasKey('key', $this->storedBook($key));
+        [$status, $shown] = $this->call('show', ['type' => 'books', 'key' => $key]);
+        self::assertSame(200, $status);
+        self::assertSame($key, $shown['data']['key']);
+
+        // Nor does an update store one.
+        $this->call('update', ['type' => 'books', 'key' => 'dune'], ['key' => 'other', 'title' => 'Dune Messiah']);
+        self::assertArrayNotHasKey('key', $this->storedBook('dune'));
+        self::assertSame('Dune Messiah', $this->storedBook('dune')['title']);
+    }
+
+    #[Test]
+    public function a_directory_with_a_key_field_takes_the_key_from_it(): void
+    {
+        $file = self::$root . '/blueprints/tags.yaml';
+        file_put_contents($file, "title: Tags\ntype: flex-objects\nform:\n  fields:\n    slug:\n      type: text\n    title:\n      type: text\n");
+        $this->directories['tags'] = new FlexDirectory('tags', $file, [
+            'enabled' => true,
+            'data' => ['storage' => ['class' => \Grav\Framework\Flex\Storage\SimpleStorage::class, 'options' => ['folder' => self::$relative . '/data/tags.json', 'key' => 'slug']]],
+            'admin' => ['permissions' => ['flex.tags' => ['type' => 'crudl']]],
+        ]);
+        $this->granted[] = 'flex.tags.create';
+        $this->granted[] = 'flex.tags.read';
+
+        [$status, $body] = $this->call('create', ['type' => 'tags'], ['slug' => 'sci-fi', 'title' => 'Science Fiction']);
+        self::assertSame(201, $status);
+        self::assertSame('sci-fi', $body['data']['key']);
+        self::assertSame('Science Fiction', $this->directories['tags']->getObject('sci-fi')?->getProperty('title'));
+
+        // A second object with the same key is refused instead of replacing the first.
+        [$status] = $this->call('create', ['type' => 'tags'], ['slug' => 'sci-fi', 'title' => 'Other']);
+        self::assertSame(422, $status);
+        self::assertSame('Science Fiction', $this->directories['tags']->getObject('sci-fi')?->getProperty('title'));
+    }
+
     /**
      * @return array<string, mixed>
      */

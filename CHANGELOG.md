@@ -92,6 +92,7 @@
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
     * An account holding only `api.super` now gets the fields guarded by `security@: admin.super` in directory metadata, as it does on every other route
     * A create or update that fails validation (such as a relation key that does not exist) answers 422 in plain text instead of HTML, with the key of each field that failed in `errors`
+    * A `key` sent with a create or update is no longer saved as a stray field, where it was read back as the object's key, so a create answered with a key no object had. The storage still gives the key, from the directory's key field when it has one
     * Object responses (`show`, `create`, `update`) leave out password and 2FA fields, account credentials and fields `security@` hides from the caller, as the list endpoints do; a save keeps those fields as stored, and the ETag covers only what the caller can read
 
 # v1.4.23

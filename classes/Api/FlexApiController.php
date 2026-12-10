@@ -1371,7 +1371,36 @@ class FlexApiController extends AbstractApiController
      */
     private function createObjectFromRequest(FlexDirectory $directory, array $data): FlexObjectInterface
     {
-        return $directory->createObject($this->withoutStorageFields($data), '', true);
+        return $directory->createObject($this->withoutObjectKey($directory, $this->withoutStorageFields($data)), '', true);
+    }
+
+    /**
+     * Drop `key` from submitted data unless the directory stores it. The object key is the storage's to give (a
+     * hash, or the value of the storage's key field such as an account's `username`), as in 1.4. A `key` value that
+     * no field declares was otherwise saved as a stray property, and read back as the object's key in every answer,
+     * so the key a create answered with pointed at no object.
+     *
+     * Kept when the blueprint declares a `key` field, or the storage takes its keys from a `key` field
+     * (`data.storage.options.key: key`).
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function withoutObjectKey(FlexDirectory $directory, array $data): array
+    {
+        if (!array_key_exists('key', $data) || $directory->getConfig('data.storage.options.key') === 'key') {
+            return $data;
+        }
+        try {
+            if ($directory->getBlueprint()->schema()->get('key') !== null) {
+                return $data;
+            }
+        } catch (\Throwable $e) {
+            // No blueprint to tell: the key is not a field of it either.
+        }
+        unset($data['key']);
+
+        return $data;
     }
 
     /**
@@ -1478,7 +1507,7 @@ class FlexApiController extends AbstractApiController
         // ETag validation
         $this->validateEtag($request, $this->objectEtag($directory, $object, $request));
 
-        $body = $this->withoutStorageFields($this->getRequestBody($request));
+        $body = $this->withoutObjectKey($directory, $this->withoutStorageFields($this->getRequestBody($request)));
         $this->assertRelationChangesAllowed($directory, $object, $body, $request);
 
         try {
