@@ -91,7 +91,8 @@ class Doctor
             return [$this->error("Blueprint {$url} has a YAML error: {$e->getMessage()}", 'Fix the YAML syntax; `bin/grav yamllinter` can point at the line.')];
         }
 
-        if (!is_array($content)) {
+        // Grav's YAML reader turns a scalar document into a list, and an empty one into [].
+        if (!is_array($content) || $content === [] || array_is_list($content)) {
             return [$this->error("Blueprint {$url} is empty or not a YAML map.", 'A Flex blueprint needs at least a `title` and `form.fields`.')];
         }
 

@@ -1,0 +1,117 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Grav\Plugin\FlexObjects\Tests\Unit\Api;
+
+use Grav\Plugin\FlexObjects\Api\ListFilters;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Typed list filters: exact matches, any-of lists, ranges and text matches.
+ */
+#[CoversClass(ListFilters::class)]
+class ListFiltersTest extends TestCase
+{
+    #[Test]
+    public function parse_reads_every_spelling_the_list_accepts(): void
+    {
+        $parsed = ListFilters::parse([
+            'published' => '1',
+            'flag' => true,
+            'genre' => ['fiction', 'history'],
+            'tags' => ['in' => 'a,b'],
+            'year' => ['from' => '1990', 'to' => ' 2000 '],
+            'author' => ['contains' => 'le g'],
+            'empty' => '',
+            'cleared' => ['from' => ''],
+            'odd' => ['regex' => '.*'],
+        ]);
+
+        self::assertSame([
+            'published' => ['eq' => '1'],
+            'flag' => ['eq' => '1'],
+            'genre' => ['in' => ['fiction', 'history']],
+            'tags' => ['in' => ['a', 'b']],
+            'year' => ['from' => '1990', 'to' => '2000'],
+            'author' => ['contains' => 'le g'],
+        ], $parsed);
+    }
+
+    #[Test]
+    public function parse_accepts_a_json_string(): void
+    {
+        self::assertSame(['year' => ['from' => '1990']], ListFilters::parse('{"year":{"from":1990}}'));
+        self::assertSame([], ListFilters::parse('not json'));
+        self::assertSame([], ListFilters::parse(null));
+    }
+
+    #[Test]
+    public function booleans_match_in_any_spelling(): void
+    {
+        foreach (['1', 'true', 'yes', 'on'] as $word) {
+            self::assertTrue(ListFilters::matches(true, ['eq' => $word]), $word);
+            self::assertTrue(ListFilters::matches(1, ['eq' => $word]), $word);
+            self::assertFalse(ListFilters::matches(false, ['eq' => $word]), $word);
+        }
+        foreach (['0', 'false', 'no', 'off'] as $word) {
+            self::assertTrue(ListFilters::matches(false, ['eq' => $word]), $word);
+            self::assertTrue(ListFilters::matches(null, ['eq' => $word]), $word);
+            self::assertFalse(ListFilters::matches(true, ['eq' => $word]), $word);
+        }
+    }
+
+    #[Test]
+    public function exact_and_any_of_matches(): void
+    {
+        self::assertTrue(ListFilters::matches('fiction', ['eq' => 'fiction']));
+        self::assertFalse(ListFilters::matches('fiction', ['eq' => 'Fiction']));
+        self::assertTrue(ListFilters::matches('history', ['in' => ['fiction', 'history']]));
+        self::assertFalse(ListFilters::matches('science', ['in' => ['fiction', 'history']]));
+        // A list value matches when any item does.
+        self::assertTrue(ListFilters::matches(['red', 'blue'], ['eq' => 'blue']));
+        self::assertTrue(ListFilters::matches(['red', 'blue'], ['in' => ['green', 'red']]));
+        self::assertFalse(ListFilters::matches(['red', 'blue'], ['eq' => 'green']));
+    }
+
+    #[Test]
+    public function contains_is_case_insensitive(): void
+    {
+        self::assertTrue(ListFilters::matches('Ursula K. Le Guin', ['contains' => 'le g']));
+        self::assertTrue(ListFilters::matches('Ärger', ['contains' => 'ärg']));
+        self::assertFalse(ListFilters::matches('Tolkien', ['contains' => 'guin']));
+        self::assertFalse(ListFilters::matches(null, ['contains' => 'x']));
+    }
+
+    #[Test]
+    public function number_ranges(): void
+    {
+        self::assertTrue(ListFilters::matches(1995, ['from' => '1990', 'to' => '2000']));
+        self::assertTrue(ListFilters::matches('2000', ['to' => '2000']));
+        self::assertFalse(ListFilters::matches(1989, ['from' => '1990']));
+        self::assertFalse(ListFilters::matches(null, ['from' => '1990']));
+        self::assertFalse(ListFilters::matches('', ['to' => '2000']));
+    }
+
+    #[Test]
+    public function date_ranges_take_dates_and_timestamps(): void
+    {
+        $noonMay5 = strtotime('2026-05-05 12:00:00');
+
+        self::assertTrue(ListFilters::matches('2026-05-05', ['from' => '2026-05-01', 'to' => '2026-05-31']));
+        // A date-only upper bound includes the whole day.
+        self::assertTrue(ListFilters::matches($noonMay5, ['to' => '2026-05-05']));
+        self::assertFalse(ListFilters::matches($noonMay5, ['to' => '2026-05-04']));
+        self::assertTrue(ListFilters::matches('2026-05-05 12:00', ['from' => '2026-05-05']));
+        self::assertFalse(ListFilters::matches('not a date', ['from' => '2026-05-05']));
+    }
+
+    #[Test]
+    public function every_condition_has_to_pass(): void
+    {
+        self::assertFalse(ListFilters::matches(2005, ['from' => '1990', 'to' => '2000']));
+        self::assertTrue(ListFilters::matches('Le Guin', ['contains' => 'guin', 'eq' => 'Le Guin']));
+    }
+}
