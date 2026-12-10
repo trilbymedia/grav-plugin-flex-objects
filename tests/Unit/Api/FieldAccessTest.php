@@ -7,17 +7,24 @@ namespace Grav\Plugin\FlexObjects\Tests\Unit\Api;
 use Grav\Plugin\FlexObjects\Api\DirectoryFields;
 use Grav\Plugin\FlexObjects\Api\FieldAccess;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The allowlist behind filters, `sort=` and `fields=`: nothing a list-only caller may not read can be asked about.
+ * The two rules behind filters, `sort=`, `fields=`, list columns and export: only declared scalar leaves can be
+ * filtered or sorted, and nothing that is or lies under a secret, hidden or forbidden path is ever used or returned.
  */
 #[CoversClass(FieldAccess::class)]
 class FieldAccessTest extends TestCase
 {
-    /** @var array<string, array<string, mixed>> */
-    private const FIELDS = [
+    /**
+     * The form of an initialised blueprint: `security@` took `internal`, `billing`, `connections.cost` and the
+     * `restricted` section (with everything inside it) away from the caller.
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    private const FORM = [
         'title' => ['type' => 'text'],
         'published' => ['type' => 'toggle'],
         'year' => ['type' => 'number'],
@@ -28,109 +35,122 @@ class FieldAccessTest extends TestCase
         'otp' => ['type' => '2fa_secret'],
         'internal' => ['type' => 'text', 'validate' => ['ignore' => true]],
         'header.reset' => ['type' => 'text'],
+        'header.title' => ['type' => 'text'],
+        'connections' => ['type' => 'list', 'fields' => [
+            '.name' => ['type' => 'text'],
+            '.api_key' => ['type' => 'password'],
+            '.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
+            '.nested' => ['type' => 'list', 'fields' => ['.token' => ['type' => '2fa_secret'], '.x' => ['type' => 'text']]],
+        ]],
+        'billing' => ['type' => 'key-value', 'validate' => ['ignore' => true]],
+        'restricted' => ['type' => 'section', 'validate' => ['ignore' => true], 'fields' => [
+            'cost_center' => ['type' => 'text', 'validate' => ['ignore' => true]],
+        ]],
+        'meta' => ['type' => 'array'],
+        'tabs' => ['type' => 'tabs', 'fields' => ['main' => ['type' => 'tab', 'fields' => ['region' => ['type' => 'text']]]]],
     ];
 
     /**
+     * @param list<string> $listColumns
      * @param list<string> $relationKeys
-     * @param array<string, array<string, mixed>> $schemaItems
      */
-    private function access(array $listColumns = ['title', 'photo'], array $relationKeys = [], array $schemaItems = []): FieldAccess
+    private function access(array $listColumns = ['title', 'photo'], array $relationKeys = []): FieldAccess
     {
         $described = DirectoryFields::describe(
-            self::FIELDS,
+            DirectoryFields::flatten(self::FORM),
             static fn (string $name): ?array => null,
             array_fill_keys($listColumns, null),
             static fn (string $label): string => $label,
             static fn ($options): ?array => is_array($options) ? array_map('strval', $options) : null,
         );
 
-        return FieldAccess::fromBlueprint(self::FIELDS, $described, static fn (string $name): ?array => null, $listColumns, $schemaItems, $relationKeys);
+        return FieldAccess::fromFields(self::FORM, $described, $listColumns, $relationKeys);
     }
 
-    #[Test]
-    public function filters_cover_filterable_data_fields_list_columns_and_the_key(): void
+    /**
+     * Every path a caller can name: `allowed` can be filtered and sorted (with read), `blocked` is never used or
+     * returned, `ignored` is not blocked but can't be filtered or sorted (not a declared scalar leaf).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function paths(): array
     {
-        $access = $this->access();
+        $table = [
+            // Declared scalar leaves.
+            'title' => 'allowed', 'year' => 'allowed', 'status' => 'allowed', 'header.title' => 'allowed', 'region' => 'allowed',
+            // Secret and hidden fields, anything under them, and forbidden names in any case.
+            'pin' => 'blocked', 'PIN' => 'blocked', 'pin.x' => 'blocked', 'otp' => 'blocked', 'internal' => 'blocked',
+            'internal.sub' => 'blocked', 'header.reset' => 'blocked', 'Hashed_Password' => 'blocked', 'profile.twofa_secret' => 'blocked',
+            'a.ACTIVATION_token.b' => 'blocked', 'meta.password' => 'blocked',
+            // Inside a list: a concrete index, or none, still reaches the secret.
+            'connections.0.api_key' => 'blocked', 'connections.api_key' => 'blocked', 'connections.7.cost' => 'blocked',
+            'connections.cost' => 'blocked', 'connections.0.nested.3.token' => 'blocked', 'connections.nested.token' => 'blocked',
+            'connections.0.api_key.x' => 'blocked',
+            // A hidden container and what lies under it, a hidden section's fields.
+            'billing' => 'blocked', 'billing.card_last4' => 'blocked', 'cost_center' => 'blocked',
+            // Containers, list entries and their fields, undeclared paths, form-only fields and expressions.
+            'connections' => 'ignored', 'connections.0' => 'ignored', 'connections.0.name' => 'ignored',
+            'connections.name' => 'ignored', 'connections.0.nested' => 'ignored', 'meta' => 'ignored', 'meta.env' => 'ignored',
+            'header' => 'ignored', 'photo' => 'ignored', 'notes' => 'ignored', 'bogus' => 'ignored', 'tabs' => 'ignored',
+            'main' => 'ignored', 'restricted' => 'ignored', 'length(title)' => 'ignored', 'connections.*.name' => 'ignored',
+            'title)' => 'ignored', '../title' => 'ignored', '' => 'ignored',
+        ];
 
-        foreach (['title', 'published', 'year', 'status', 'key', 'id', 'photo'] as $name) {
-            self::assertTrue($access->canFilter($name, true), $name);
+        $cases = [];
+        foreach ($table as $path => $expected) {
+            $cases[$path === '' ? '(empty)' : $path] = [(string) $path, $expected];
         }
-        // Not filterable (`filter: false`), secret, hidden by `security@`, or unknown.
-        foreach (['notes', 'pin', 'otp', 'internal', 'header.reset', 'bogus', 'hashed_password', 'twofa_secret'] as $name) {
-            self::assertFalse($access->canFilter($name, true), $name);
-        }
+
+        return $cases;
     }
 
     #[Test]
-    public function a_secret_is_never_allowed_even_as_a_list_column(): void
-    {
-        $access = $this->access(['title', 'pin', 'otp', 'hashed_password', 'profile.twofa_secret', 'activation_token', 'reset']);
-
-        foreach (['pin', 'otp', 'hashed_password', 'profile.twofa_secret', 'activation_token', 'reset'] as $name) {
-            self::assertFalse($access->canFilter($name, true), $name);
-            self::assertFalse($access->canSort($name, true), $name);
-            self::assertFalse($access->canSelect($name, true), $name);
-        }
-        self::assertTrue($access->canFilter('title', true));
-    }
-
-    #[Test]
-    public function sorting_takes_plain_field_names_and_storage_properties_only(): void
-    {
-        $access = $this->access();
-
-        foreach (['title', 'year', 'key', 'storage_key', 'storage_timestamp', 'updated_timestamp', 'created_timestamp'] as $name) {
-            self::assertTrue($access->canSort($name, true), $name);
-        }
-        foreach (['length(hashed_password)', 'lower(title)', 'title)', 'hashed_password', 'twofa_secret', 'reset', 'activation_token', 'bogus', '', 'a b', 'title;x', '../title'] as $name) {
-            self::assertFalse($access->canSort($name, true), $name);
-        }
-    }
-
-    #[Test]
-    public function columns_outside_the_list_columns_need_read(): void
+    #[DataProvider('paths')]
+    public function every_path_follows_the_two_rules(string $path, string $expected): void
     {
         $access = $this->access(['title']);
 
-        self::assertTrue($access->canSelect('title', false));
-        self::assertFalse($access->canSelect('year', false));
-        self::assertTrue($access->canSelect('year', true));
-        // Read does not open fields the filter bar does not offer.
-        self::assertFalse($access->canSelect('photo', true));
-        self::assertFalse($access->canSelect('pin', true));
-        self::assertFalse($access->canSelect('internal', true));
-    }
-
-    #[Test]
-    public function account_directories_allow_their_list_columns_and_the_key_only(): void
-    {
-        $access = FieldAccess::listColumnsOnly(['username', 'email']);
-
-        self::assertTrue($access->canFilter('username', true));
-        self::assertTrue($access->canFilter('key', true));
-        self::assertTrue($access->canSort('email', true));
-        self::assertTrue($access->canSort('key', true));
-        foreach (['twofa_secret', 'hashed_password', 'access', 'groups', 'reset'] as $name) {
-            self::assertFalse($access->canFilter($name, true), $name);
-            self::assertFalse($access->canSort($name, true), $name);
-            self::assertFalse($access->canSelect($name, true), $name);
+        self::assertSame($expected === 'blocked', $access->isBlocked($path), "isBlocked({$path})");
+        self::assertSame($expected === 'allowed', $access->canFilter($path, true), "canFilter({$path})");
+        self::assertSame($expected === 'allowed', $access->canSort($path, true), "canSort({$path})");
+        if ($expected === 'blocked') {
+            self::assertFalse($access->canSelect($path, true), "canSelect({$path})");
+            self::assertNull($access->columnValue($path, 'secret'), "columnValue({$path})");
         }
     }
 
     #[Test]
-    public function the_metadata_lists_blocked_fields_without_a_filter(): void
+    #[DataProvider('paths')]
+    public function a_list_column_opens_nothing_the_rules_close(string $path, string $expected): void
+    {
+        // Even when every path is configured as a list column.
+        $access = $this->access(array_column(self::paths(), 0));
+
+        if ($expected === 'blocked') {
+            self::assertFalse($access->canFilter($path, false), $path);
+            self::assertFalse($access->canSort($path, false), $path);
+            self::assertFalse($access->canSelect($path, false), $path);
+        } elseif (in_array($path, ['photo', 'notes'], true) || $expected === 'allowed') {
+            // A declared leaf that is a list column: usable without `read`.
+            self::assertTrue($access->canFilter($path, false), $path);
+            self::assertTrue($access->canSort($path, false), $path);
+        } else {
+            // A list column that is a container, a list entry or undeclared can be shown, never filtered or sorted.
+            self::assertFalse($access->canFilter($path, true), $path);
+            self::assertFalse($access->canSort($path, true), $path);
+        }
+    }
+
+    #[Test]
+    public function the_key_and_the_storage_properties_are_always_usable(): void
     {
         $access = $this->access();
-        $entries = [];
-        foreach (self::FIELDS as $name => $field) {
-            $entries[$name] = $access->restrictEntry(['name' => $name, 'type' => $field['type'], 'filter' => 'text', 'sortable' => true], true);
-        }
 
-        self::assertNull($entries['pin']['filter']);
-        self::assertFalse($entries['otp']['sortable']);
-        self::assertNull($entries['internal']['filter']);
-        self::assertNull($entries['header.reset']['filter']);
-        self::assertSame('text', $entries['title']['filter']);
+        self::assertTrue($access->canFilter('key', false));
+        self::assertTrue($access->canFilter('id', false));
+        foreach (FieldAccess::SORT_PROPERTIES as $name) {
+            self::assertTrue($access->canSort($name, false), $name);
+        }
     }
 
     #[Test]
@@ -138,30 +158,34 @@ class FieldAccessTest extends TestCase
     {
         $access = $this->access(['title', 'photo']);
 
-        // The list columns, the key and the timestamps still work without `read`.
         self::assertTrue($access->canFilter('title', false));
-        self::assertTrue($access->canFilter('key', false));
-        self::assertTrue($access->canFilter('id', false));
         self::assertTrue($access->canSort('title', false));
-        foreach (FieldAccess::SORT_PROPERTIES as $name) {
-            self::assertTrue($access->canSort($name, false), $name);
-        }
-        // Other filterable fields take `read`, the rule `fields=` follows.
+        // A file column is a leaf: it can be filtered (its stored array never matches) as a list column.
+        self::assertTrue($access->canFilter('photo', false));
         foreach (['published', 'year', 'status'] as $name) {
             self::assertFalse($access->canFilter($name, false), $name);
             self::assertFalse($access->canSort($name, false), $name);
             self::assertTrue($access->canFilter($name, true), $name);
-            self::assertTrue($access->canSort($name, true), $name);
-        }
-        // `read` never opens what the allowlist blocks.
-        foreach (['pin', 'otp', 'internal', 'bogus'] as $name) {
-            self::assertFalse($access->canFilter($name, true), $name);
-            self::assertFalse($access->canFilter($name, false), $name);
         }
     }
 
     #[Test]
-    public function the_metadata_offers_a_list_only_caller_a_filter_on_the_list_columns_alone(): void
+    public function columns_outside_the_list_columns_need_read_and_a_type_a_column_can_show(): void
+    {
+        $access = $this->access(['title', 'connections']);
+
+        // A list column that holds other fields can be shown; its value is stripped.
+        self::assertTrue($access->canSelect('connections', false));
+        self::assertTrue($access->canSelect('title', false));
+        self::assertFalse($access->canSelect('year', false));
+        self::assertTrue($access->canSelect('year', true));
+        // `filter: false` still makes a column, media and editors do not.
+        self::assertTrue($access->canSelect('notes', true));
+        self::assertFalse($access->canSelect('photo', true));
+    }
+
+    #[Test]
+    public function the_metadata_offers_a_filter_and_a_sort_only_where_they_work(): void
     {
         $access = $this->access(['title']);
         $entry = static fn (string $name): array => ['name' => $name, 'filter' => 'text', 'sortable' => true];
@@ -169,148 +193,122 @@ class FieldAccessTest extends TestCase
         self::assertSame('text', $access->restrictEntry($entry('title'), false)['filter']);
         self::assertTrue($access->restrictEntry($entry('title'), false)['sortable']);
         self::assertNull($access->restrictEntry($entry('year'), false)['filter']);
-        self::assertFalse($access->restrictEntry($entry('year'), false)['sortable']);
         self::assertSame('text', $access->restrictEntry($entry('year'), true)['filter']);
+        foreach (['pin', 'internal', 'header.reset', 'cost_center', 'meta', 'connections', 'notes'] as $name) {
+            self::assertNull($access->restrictEntry($entry($name), true)['filter'], $name);
+            self::assertFalse($access->restrictEntry($entry($name), true)['sortable'], $name);
+        }
     }
 
     #[Test]
-    public function exports_drop_secret_and_hidden_fields_at_any_depth(): void
+    public function returned_arrays_lose_every_blocked_path(): void
     {
-        $access = $this->access();
-
-        $row = $access->stripRow([
-            'title' => 'Dune',
+        $access = $this->access(['title', 'connections', 'meta', 'header']);
+        $row = [
+            'title' => 'Hub',
             'pin' => '1234',
-            'otp' => 'ABC',
-            'internal' => 'staff only',
-            'header' => ['reset' => 'token', 'keep' => 1],
-            'profile' => ['password' => 'x', 'list' => [['hashed_password' => 'y', 'ok' => 2]]],
-            'twofa_secret' => 'ABC',
-        ]);
+            'internal' => 'staff',
+            'billing' => ['card_last4' => '4242'],
+            'cost_center' => 'CC',
+            'header' => ['reset' => 'token', 'title' => 'T'],
+            'meta' => ['Password' => 'p', 'env' => 'prod', 'deep' => [['hashed_password' => 'h', 'ok' => 1]]],
+            'connections' => [
+                ['name' => 'a', 'api_key' => 'k1', 'cost' => 3, 'nested' => [['token' => 't', 'x' => 1], ['token' => 'u']]],
+                ['name' => 'b', 'api_key' => 'k2'],
+            ],
+            'Twofa_Secret' => 'ABC',
+        ];
+        $connections = [['name' => 'a', 'nested' => [['x' => 1], []]], ['name' => 'b']];
 
-        self::assertSame(['title' => 'Dune', 'header' => ['keep' => 1], 'profile' => ['list' => [['ok' => 2]]]], $row);
-        self::assertEqualsCanonicalizing(['pin', 'otp', 'internal', 'header.reset'], $access->excludedFromExport());
+        self::assertSame([
+            'title' => 'Hub',
+            'header' => ['title' => 'T'],
+            'meta' => ['env' => 'prod', 'deep' => [['ok' => 1]]],
+            'connections' => $connections,
+        ], $access->stripRow($row));
+
+        // A list column is stripped the same way, a blocked column is null and a plain value is left alone.
+        self::assertSame($connections, $access->columnValue('connections', $row['connections']));
+        self::assertSame(['env' => 'prod', 'deep' => [['ok' => 1]]], $access->columnValue('meta', $row['meta']));
+        self::assertSame(['title' => 'T'], $access->columnValue('header', $row['header']));
+        self::assertSame([], $access->columnValue('connections.0', ['api_key' => 'k1']));
+        self::assertNull($access->columnValue('connections.0.api_key', 'k1'));
+        self::assertNull($access->columnValue('billing', $row['billing']));
+        self::assertSame('Hub', $access->columnValue('title', 'Hub'));
     }
 
     #[Test]
-    public function forbidden_names_match_any_part_of_a_dotted_name(): void
+    public function a_detail_relation_key_is_matched_exactly_only_on_a_declared_scalar_leaf(): void
     {
-        self::assertTrue(FieldAccess::isForbiddenName('password'));
-        self::assertTrue(FieldAccess::isForbiddenName('profile.twofa_secret'));
-        self::assertTrue(FieldAccess::isForbiddenName('a.reset.b'));
-        self::assertFalse(FieldAccess::isForbiddenName('password_hint'));
-        self::assertFalse(FieldAccess::isForbiddenName('title'));
-        self::assertContains('hashed_password', FieldAccess::forbiddenNames());
-    }
+        $access = $this->access(['title'], ['notes', 'photo', 'header.title', 'internal', 'pin', 'header', 'connections', 'meta', 'bogus', 'connections.0.api_key']);
 
-    #[Test]
-    public function a_hidden_field_is_blocked_even_as_a_list_column(): void
-    {
-        $access = $this->access(['title', 'internal', 'pin']);
-
-        foreach (['internal', 'pin', 'otp', 'twofa_secret', 'Hashed_Password'] as $name) {
-            self::assertTrue($access->isBlocked($name), $name);
-        }
-        foreach (['title', 'year', 'photo', 'notes'] as $name) {
-            self::assertFalse($access->isBlocked($name), $name);
-        }
-        // A `security@` field listed as a column can still not be filtered, sorted by or picked.
-        self::assertFalse($access->canFilter('internal', true));
-        self::assertFalse($access->canSort('internal', true));
-        self::assertFalse($access->canSelect('internal', true));
-        self::assertFalse($access->canSelect('internal', false));
-    }
-
-    #[Test]
-    public function any_data_field_a_column_can_show_is_selectable_whatever_its_filter(): void
-    {
-        $access = $this->access(['title']);
-
-        // `notes` is `filter: false`, `year` has a filter: both can be columns for a caller who may read.
-        self::assertTrue($access->canSelect('notes', true));
-        self::assertTrue($access->canSelect('year', true));
-        self::assertFalse($access->canSelect('notes', false));
-        // Media, editors, containers and secrets can not.
-        foreach (['photo', 'pin', 'otp', 'internal', 'header.reset', 'bogus'] as $name) {
-            self::assertFalse($access->canSelect($name, true), $name);
-        }
-        foreach (['markdown', 'editor', 'list', 'array', 'password', '2fa_secret', 'file', 'avatar', 'elements', 'key-value'] as $type) {
-            self::assertContains($type, FieldAccess::NO_COLUMN_TYPES, $type);
-        }
-    }
-
-    #[Test]
-    public function a_detail_relation_key_can_be_matched_exactly_whatever_its_type_or_filter(): void
-    {
-        $access = $this->access(['title'], ['notes', 'photo', 'internal', 'pin', 'Reset', 'bogus']);
-
-        // `notes` has `filter: false`, `photo` is a file field, `bogus` has no field at all.
-        foreach (['notes', 'photo', 'bogus'] as $name) {
-            self::assertFalse($access->canFilter($name, false), $name);
+        // `notes` has `filter: false`, `photo` is a file field: neither is filterable for a list-only caller.
+        foreach (['notes', 'photo', 'header.title'] as $name) {
             self::assertTrue($access->canFilterExact($name), $name);
         }
-        // A blocked field is never opened by a relation, nor is a field no relation names.
-        foreach (['internal', 'pin', 'Reset', 'year', 'title', 'length(x)'] as $name) {
+        // Blocked, a container (whose value holds the secrets inside it), undeclared, or no relation names it.
+        foreach (['internal', 'pin', 'header', 'connections', 'meta', 'bogus', 'connections.0.api_key', 'year', 'title'] as $name) {
             self::assertFalse($access->canFilterExact($name), $name);
         }
     }
 
     #[Test]
-    public function fields_inside_a_list_field_are_known_and_removed(): void
+    public function account_directories_keep_the_blocked_rules_when_held_to_their_list_columns(): void
     {
-        $access = $this->access(['title'], [], [
-            'connections' => ['type' => 'list'],
-            'connections.name' => ['type' => 'text'],
-            'connections.api_key' => ['type' => 'password'],
-            'connections.cost' => ['type' => 'text', 'validate' => ['ignore' => true]],
-            'connections.nested' => ['type' => 'list'],
-            'connections.nested.token' => ['type' => '2fa_secret'],
-            'tabs' => ['type' => 'tabs'],
-            'header' => ['type' => '_parent'],
-        ]);
-
-        self::assertEqualsCanonicalizing(
-            ['pin', 'otp', 'internal', 'header.reset', 'connections.*.api_key', 'connections.*.cost', 'connections.*.nested.*.token'],
-            $access->excludedFromExport(),
-        );
-
-        $row = [
-            'title' => 'Hub',
-            'connections' => [
-                ['name' => 'a', 'api_key' => 'k1', 'cost' => 3, 'nested' => [['token' => 't', 'x' => 1], ['token' => 'u']]],
-                ['name' => 'b', 'api_key' => 'k2'],
-            ],
+        $form = [
+            'username' => ['type' => 'text'],
+            'email' => ['type' => 'email'],
+            'pin' => ['type' => 'password'],
+            'security' => ['type' => 'section', 'validate' => ['ignore' => true], 'fields' => [
+                'groups' => ['type' => 'select', 'multiple' => true, 'validate' => ['ignore' => true]],
+                'access' => ['type' => 'permissions', 'validate' => ['ignore' => true]],
+            ]],
         ];
-        $expected = ['title' => 'Hub', 'connections' => [['name' => 'a', 'nested' => [['x' => 1], []]], ['name' => 'b']]];
-        self::assertSame($expected, $access->stripRow($row));
+        $columns = ['username', 'email', 'groups', 'access', 'pin'];
+        $described = DirectoryFields::describe(DirectoryFields::flatten($form), static fn (string $name): ?array => null, array_fill_keys($columns, null), static fn (string $l): string => $l, static fn ($o): ?array => null);
+        $access = FieldAccess::fromFields($form, $described, $columns, ['email'])->onlyListColumns();
 
-        // A column that holds the list is stripped the same way, and a plain value is left alone.
-        self::assertSame($expected['connections'], $access->stripColumnValue('connections', $row['connections']));
-        self::assertSame('x', $access->stripColumnValue('connections', 'x'));
-        self::assertSame(['ok' => 1], $access->stripColumnValue('header', ['reset' => 'r', 'ok' => 1]));
+        self::assertTrue($access->canFilter('username', true));
+        self::assertTrue($access->canSort('email', true));
+        foreach (['groups', 'access', 'pin', 'twofa_secret', 'hashed_password'] as $name) {
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
+            self::assertFalse($access->canSelect($name, true), $name);
+            self::assertTrue($access->isBlocked($name), $name);
+        }
+        // No relation reaches an account directory.
+        self::assertFalse($access->canFilterExact('email'));
     }
 
     #[Test]
-    public function a_container_that_holds_a_secret_field_is_not_filtered_or_sorted(): void
+    public function without_an_initialised_blueprint_only_plain_list_columns_are_used_and_no_array_is_returned(): void
     {
-        $access = $this->access(['title', 'header']);
+        $access = FieldAccess::failed(['title', 'header.title', 'connections', 'length(x)', 'hashed_password']);
 
-        self::assertFalse($access->canFilter('header', true));
-        self::assertFalse($access->canSort('header', true));
-        self::assertTrue($access->canSelect('header', false));
+        self::assertTrue($access->hasFailed());
+        foreach (['title', 'header.title', 'key'] as $name) {
+            self::assertTrue($access->canFilter($name, true), $name);
+        }
+        self::assertTrue($access->canSort('title', false));
+        foreach (['length(x)', 'hashed_password', 'year', 'pin'] as $name) {
+            self::assertFalse($access->canFilter($name, true), $name);
+            self::assertFalse($access->canSort($name, true), $name);
+        }
+        self::assertTrue($access->canSelect('title', true));
+        self::assertFalse($access->canSelect('year', true));
+        self::assertSame('Hub', $access->columnValue('title', 'Hub'));
+        self::assertNull($access->columnValue('connections', [['name' => 'a', 'api_key' => 'k']]));
+        self::assertNull($access->columnValue('hashed_password', '$2y$'));
     }
 
     #[Test]
-    public function forbidden_names_do_not_depend_on_case(): void
+    public function forbidden_names_match_any_part_of_a_dotted_name_in_any_case(): void
     {
-        foreach (['Password', 'HASHED_PASSWORD', 'Twofa_Secret', 'profile.Reset', 'a.ACTIVATION_token.b'] as $name) {
+        foreach (['password', 'profile.twofa_secret', 'a.reset.b', 'Password', 'HASHED_PASSWORD', 'profile.Reset'] as $name) {
             self::assertTrue(FieldAccess::isForbiddenName($name), $name);
         }
-
-        $access = $this->access();
-        $row = $access->stripRow(['Title' => 'x', 'Twofa_Secret' => 'A', 'profile' => ['Password' => 'p', 'RESET' => 'r', 'ok' => 1]]);
-        self::assertSame(['Title' => 'x', 'profile' => ['ok' => 1]], $row);
-        self::assertFalse($access->canFilter('Twofa_Secret', true));
-        self::assertFalse($access->canSort('Hashed_Password', true));
+        self::assertFalse(FieldAccess::isForbiddenName('password_hint'));
+        self::assertFalse(FieldAccess::isForbiddenName('title'));
+        self::assertContains('hashed_password', FieldAccess::forbiddenNames());
     }
 }

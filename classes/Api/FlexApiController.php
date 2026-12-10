@@ -72,7 +72,7 @@ class FlexApiController extends AbstractApiController
     /** A storage key used only to ask the storage where an object's files would go. */
     private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
 
-    /** @var array<string, array{access: FieldAccess, full: FieldAccess, flat: array<string, array<string, mixed>>, resolved: callable}> */
+    /** @var array<string, array{access: FieldAccess, flat: array<string, array<string, mixed>>, resolved: callable}> */
     private array $fieldInfo = [];
 
     /**
@@ -427,7 +427,7 @@ class FlexApiController extends AbstractApiController
         $this->primeAdminLanguages($request);
 
         $data = $this->serializeDirectoryMetadata($directory, $user, $request);
-        $data['fields'] = $this->describeFields($directory, $this->hasFlexPermission($request, $directory, 'read'));
+        $data['fields'] = $this->describeFields($directory, $request);
         $data['can'] = $this->directoryCapabilities($directory, $user, $request);
         $data['export']['enabled'] = $data['can']['export'];
         $data['export']['formats'] = $data['can']['export'] ? ExportWriter::FORMATS : [];
@@ -445,17 +445,18 @@ class FlexApiController extends AbstractApiController
      *
      * @return list<array<string, mixed>>
      */
-    private function describeFields(FlexDirectory $directory, bool $mayRead): array
+    private function describeFields(FlexDirectory $directory, ServerRequestInterface $request): array
     {
-        $info = $this->fieldInfo($directory);
+        $info = $this->fieldInfo($directory, $request);
         if ($info['flat'] === []) {
             return [];
         }
+        $mayRead = $this->hasFlexPermission($request, $directory, 'read');
 
         // `selectable`: whether `fields=` would return the field as a column for this caller, the answer the column
         // chooser needs (it does not follow `filter`, which `filter: false` turns off).
         return array_map(static function (array $entry) use ($info, $mayRead): array {
-            $entry = $info['full']->restrictEntry($entry, $mayRead);
+            $entry = $info['access']->restrictEntry($entry, $mayRead);
             $entry['selectable'] = $info['access']->canSelect((string) ($entry['name'] ?? ''), $mayRead);
 
             return $entry;
@@ -484,15 +485,14 @@ class FlexApiController extends AbstractApiController
     }
 
     /**
-     * What the list endpoints may do with the directory's fields. Worked out once per request and directory, from
-     * the initialised blueprint, without translating anything.
+     * What the list endpoints may do with the directory's fields: one {@see FieldAccess} for the directory and the
+     * caller, used for filters, sort, `fields=`, list columns, the list without columns, export and the metadata.
+     * Worked out once per request and directory, from the blueprint initialised for the caller, without
+     * translating anything. The built-in account and group directories are held to their list columns.
      *
-     * `access` is the allowlist for filters, sort and columns (the built-in account and group directories only
-     * allow their own list columns), `full` also knows the secret and hidden fields, which exports leave out.
-     *
-     * @return array{access: FieldAccess, full: FieldAccess, flat: array<string, array<string, mixed>>, resolved: callable(string): ?array<string, mixed>}
+     * @return array{access: FieldAccess, flat: array<string, array<string, mixed>>, resolved: callable(string): ?array<string, mixed>}
      */
-    private function fieldInfo(FlexDirectory $directory): array
+    private function fieldInfo(FlexDirectory $directory, ServerRequestInterface $request): array
     {
         $type = $directory->getFlexType();
         if (isset($this->fieldInfo[$type])) {
@@ -504,7 +504,8 @@ class FlexApiController extends AbstractApiController
         try {
             $blueprint = $this->initializedBlueprint($directory);
             $schema = $blueprint->schema();
-            $flat = DirectoryFields::flatten($blueprint->fields());
+            $fields = $blueprint->fields();
+            $flat = DirectoryFields::flatten($fields);
             $resolved = static function (string $name) use ($schema): ?array {
                 $item = $schema->get($name);
 
@@ -517,50 +518,50 @@ class FlexApiController extends AbstractApiController
                 static fn (string $label): string => $label,
                 fn ($options): ?array => $this->normalizeOptionLabels($options, false),
             );
-            $items = $schema->getState()['items'] ?? [];
-            $full = FieldAccess::fromBlueprint($flat, $described, $resolved, $listColumns, is_array($items) ? $items : [], $this->detailForeignKeys($directory));
-            $info = [
-                // The account and group directories only ever allow their list columns, and no detail relation reaches them.
-                'access' => in_array($type, self::DEDICATED_WRITE_ONLY_TYPES, true) ? FieldAccess::listColumnsOnly($listColumns) : $full,
-                'full' => $full,
-                'flat' => $flat,
-                'resolved' => $resolved,
-            ];
+            $access = FieldAccess::fromFields($fields, $described, $listColumns, $this->detailForeignKeys($directory, $request));
         } catch (\Throwable $e) {
-            // Broken blueprint, or one that can't be initialised: only the configured columns can be used.
-            $columnsOnly = FieldAccess::listColumnsOnly($listColumns);
-            $info = ['access' => $columnsOnly, 'full' => $columnsOnly, 'flat' => [], 'resolved' => static fn (string $name): ?array => null];
+            // Broken blueprint, or one that can't be initialised: fail closed.
+            $access = FieldAccess::failed($listColumns);
+            $flat = [];
+            $resolved = static fn (string $name): ?array => null;
+        }
+        if (in_array($type, self::DEDICATED_WRITE_ONLY_TYPES, true)) {
+            $access = $access->onlyListColumns();
         }
 
-        return $this->fieldInfo[$type] = $info;
+        return $this->fieldInfo[$type] = ['access' => $access, 'flat' => $flat, 'resolved' => $resolved];
     }
 
     /**
      * The fields of the directory that another enabled directory's `admin.list.detail` matches its rows by
      * (`relation.foreign_key` of a detail whose `relation.type` is this directory). Admin2 loads the rows of a detail
-     * with an exact filter on one of them, so it has to work for any caller who may list, whatever the field's type.
+     * with an exact filter on one of them, so it has to work for a caller who may list, whatever the field's filter.
+     * Only directories the caller may list count, and not one switched off in the admin.
      *
      * @return list<string>
      */
-    private function detailForeignKeys(FlexDirectory $directory): array
+    private function detailForeignKeys(FlexDirectory $directory, ServerRequestInterface $request): array
     {
         $type = $directory->getFlexType();
+        $user = $this->getUser($request);
         $keys = [];
         foreach ($this->getFlex()->getDirectories() as $other) {
             try {
-                if (!$other->isEnabled()) {
+                if (!$other->isEnabled() || !empty($other->getConfig('admin.disabled'))) {
                     continue;
                 }
                 $detail = $other->getConfig('admin.list.detail');
+                if (!is_array($detail) || empty($detail['enabled']) || !is_array($detail['relation'] ?? null)
+                    || ($detail['relation']['type'] ?? null) !== $type
+                    || !$this->isDirectoryAuthorized($other, 'list', $user, $request)) {
+                    continue;
+                }
             } catch (\Throwable $e) {
                 // Broken blueprint: reported by the doctor, it names no relation.
                 continue;
             }
-            if (!is_array($detail) || empty($detail['enabled']) || !is_array($detail['relation'] ?? null)) {
-                continue;
-            }
             $foreignKey = $detail['relation']['foreign_key'] ?? null;
-            if (($detail['relation']['type'] ?? null) === $type && is_string($foreignKey) && $foreignKey !== '') {
+            if (is_string($foreignKey) && $foreignKey !== '') {
                 $keys[] = $foreignKey;
             }
         }
@@ -639,7 +640,8 @@ class FlexApiController extends AbstractApiController
         $pagination = $this->getPagination($request, $defaultPerPage);
 
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
-        $collection = $this->viewCollection($directory, $request->getQueryParams(), $mayRead);
+        $access = $this->fieldInfo($directory, $request)['access'];
+        $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead);
 
         $total = $collection->count();
 
@@ -652,11 +654,10 @@ class FlexApiController extends AbstractApiController
         $listFields = array_keys($columns);
         $detail = $this->normalizeDetailConfig($directory, $directory->getConfig('admin.list.detail'), $this->getUser($request), $request);
         $mediaColumns = $this->listMediaColumns($directory, $columns);
-        $fieldAccess = $this->fieldInfo($directory)['full'];
 
         $data = [];
         foreach ($objects as $object) {
-            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $fieldAccess, $mayRead);
+            $data[] = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $access, $mayRead);
         }
 
         return ApiResponse::paginated(
@@ -690,7 +691,7 @@ class FlexApiController extends AbstractApiController
         }
 
         $configured = (array) ($directory->getConfig('admin.list.fields') ?? []);
-        $access = $this->fieldInfo($directory)['access'];
+        $access = $this->fieldInfo($directory, $request)['access'];
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
 
         $columns = [];
@@ -715,7 +716,7 @@ class FlexApiController extends AbstractApiController
      * @param array<string, mixed> $query
      * @param bool $mayRead The caller has `read`; without it filters and sort are limited to the list columns.
      */
-    private function viewCollection(FlexDirectory $directory, array $query, bool $mayRead): FlexCollectionInterface
+    private function viewCollection(FlexDirectory $directory, array $query, FieldAccess $access, bool $mayRead): FlexCollectionInterface
     {
         $listOptions = $directory->getConfig('admin.list.options') ?? [];
 
@@ -724,10 +725,11 @@ class FlexApiController extends AbstractApiController
         // The sort field is checked against the fields the caller may use; anything else (a secret, an expression
         // such as `length(hashed_password)`, an unknown name) falls back to the directory's default order.
         $sortField = $query['sort'] ?? null;
-        if (!is_string($sortField) || $sortField === '' || !$this->fieldInfo($directory)['access']->canSort($sortField, $mayRead)) {
+        if (!is_string($sortField) || $sortField === '' || !$access->canSort($sortField, $mayRead)) {
             $sortField = null;
         }
         $sortOrder = strtolower(is_string($query['order'] ?? null) ? $query['order'] : '');
+        $byValue = $sortField !== null && !in_array($sortField, FieldAccess::SORT_PROPERTIES, true);
         if ($sortField === null && !empty($listOptions['order']['by'])) {
             $sortField = (string) $listOptions['order']['by'];
             $sortOrder = $sortOrder !== '' ? $sortOrder : strtolower((string) ($listOptions['order']['dir'] ?? 'asc'));
@@ -739,9 +741,9 @@ class FlexApiController extends AbstractApiController
         $keys = $this->parseKeys($query['keys'] ?? null);
         $collection = $keys !== null ? $directory->getCollection($keys) : $directory->getCollection();
 
-        $filters = $this->knownFilters($directory, ListFilters::parse($query['filters'] ?? []), $mayRead);
+        $filters = $this->knownFilters($access, ListFilters::parse($query['filters'] ?? []), $mayRead);
         if ($filters) {
-            $collection = $this->applyFilters($collection, $filters, $directory);
+            $collection = $this->applyFilters($collection, $filters, $access);
         }
 
         // Apply search
@@ -749,12 +751,30 @@ class FlexApiController extends AbstractApiController
             $collection = $collection->search($search);
         }
 
-        // Apply sort
-        if (is_string($sortField) && $sortField !== '') {
+        // A field the caller chose is sorted by the value filters see, an array counting as empty; the directory's
+        // own order and the storage properties sort as the collection does.
+        if ($byValue) {
+            $collection = $this->sortByValue($collection, (string) $sortField, $sortOrder);
+        } elseif (is_string($sortField) && $sortField !== '') {
             $collection = $collection->sort([$sortField => $sortOrder]);
         }
 
         return $collection;
+    }
+
+    /**
+     * Sort by a field's value, with an array value counting as null so what it holds never decides the order.
+     */
+    private function sortByValue(FlexCollectionInterface $collection, string $field, string $order): FlexCollectionInterface
+    {
+        $values = [];
+        foreach ($collection as $key => $object) {
+            $value = $this->getObjectValue($object, $field);
+            $values[$key] = is_array($value) ? null : $value;
+        }
+        uasort($values, static fn ($a, $b): int => $order === 'desc' ? $b <=> $a : $a <=> $b);
+
+        return $collection->select(array_map('strval', array_keys($values)));
     }
 
     /**
@@ -792,13 +812,8 @@ class FlexApiController extends AbstractApiController
      * @param array<string, array<string, mixed>> $filters
      * @return array<string, array<string, mixed>>
      */
-    private function knownFilters(FlexDirectory $directory, array $filters, bool $mayRead): array
+    private function knownFilters(FieldAccess $access, array $filters, bool $mayRead): array
     {
-        if ($filters === []) {
-            return [];
-        }
-
-        $access = $this->fieldInfo($directory)['access'];
         foreach (array_keys($filters) as $field) {
             if ($access->canFilter((string) $field, $mayRead)) {
                 continue;
@@ -1069,26 +1084,26 @@ class FlexApiController extends AbstractApiController
             throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', "Unknown export format '{$format}'. Use csv, json or yaml.");
         }
 
-        // Credentials, tokens and the fields `security@` takes away from this user stay out of every format.
-        $exportAccess = $this->fieldInfo($directory)['full'];
+        // Credentials, tokens and the fields `security@` takes away from this user stay out of every format. Without
+        // an initialised blueprint nobody can tell which fields those are, so there is no export.
+        $info = $this->fieldInfo($directory, $request);
+        $access = $info['access'];
+        if ($access->hasFailed()) {
+            throw new \Grav\Plugin\Api\Exceptions\ApiException(500, 'Internal Server Error', "The blueprint of '{$type}' could not be initialised, so the export can not tell which fields to leave out. Run `bin/plugin flex-objects doctor {$type}` to see why.");
+        }
 
         $rows = [];
-        foreach ($this->viewCollection($directory, $query, true) as $object) {
+        foreach ($this->viewCollection($directory, $query, $access, true) as $object) {
             $data = $object->jsonSerialize();
-            $rows[$object->getKey()] = is_array($data) ? $exportAccess->stripRow($data) : [];
+            $rows[$object->getKey()] = is_array($data) ? $access->stripRow($data) : [];
         }
 
         $columns = [];
         if ($format === 'csv') {
-            try {
-                $excluded = array_flip($exportAccess->excludedFromExport());
-                $columns = array_values(array_filter(
-                    array_map('strval', array_keys(DirectoryFields::flatten($directory->getBlueprint()->fields()))),
-                    static fn (string $name): bool => !isset($excluded[$name]) && !FieldAccess::isForbiddenName($name),
-                ));
-            } catch (\Throwable $e) {
-                $columns = [];
-            }
+            $columns = array_values(array_filter(
+                array_map('strval', array_keys($info['flat'])),
+                static fn (string $name): bool => !$access->isBlocked($name),
+            ));
         }
 
         $filename = $type . '-' . date('Y-m-d') . '.' . $format;
@@ -2001,7 +2016,11 @@ class FlexApiController extends AbstractApiController
         foreach (($directory->getConfig('admin.permissions') ?? []) as $prefix => $config) {
             $candidates[] = $prefix . '.' . $action;
         }
-        $candidates[] = 'admin.flex-object.' . $action;
+        // The generic grant only for a directory without permissions of its own or with a generated group, the
+        // ones it still opens; a directory that declares its permissions is never reached through it.
+        if ($candidates === [] || (method_exists($directory, 'getLegacyAuthorizeRule') && $directory->getLegacyAuthorizeRule('admin', $action) !== null)) {
+            $candidates[] = 'admin.flex-object.' . $action;
+        }
 
         foreach ($candidates as $permission) {
             if ($this->scopesPermitPermission($scopes, $permission)) {
@@ -2303,10 +2322,8 @@ class FlexApiController extends AbstractApiController
     /**
      * @param array<string, array<string, mixed>> $filters Parsed by {@see ListFilters::parse()}.
      */
-    private function applyFilters(FlexCollectionInterface $collection, array $filters, FlexDirectory $directory): FlexCollectionInterface
+    private function applyFilters(FlexCollectionInterface $collection, array $filters, FieldAccess $access): FlexCollectionInterface
     {
-        $access = $this->fieldInfo($directory)['access'];
-
         return $collection->filter(function (FlexObjectInterface $object) use ($filters, $access): bool {
             foreach ($filters as $field => $conditions) {
                 $field = (string) $field;
@@ -2351,7 +2368,7 @@ class FlexApiController extends AbstractApiController
         return $object->getProperty($field);
     }
 
-    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail, array $mediaColumns, FieldAccess $fieldAccess, bool $mayRead = false): array
+    private function serializeForList(FlexObjectInterface $object, array $listFields, ?array $detail, array $mediaColumns, FieldAccess $access, bool $mayRead = false): array
     {
         $data = ['key' => $object->getKey()];
 
@@ -2359,7 +2376,7 @@ class FlexApiController extends AbstractApiController
             foreach ($listFields as $field) {
                 // Never a credential, a token, a password field or one `security@` takes away, even when a blueprint
                 // lists it as a column.
-                if ($fieldAccess->isBlocked((string) $field)) {
+                if ($access->isBlocked((string) $field)) {
                     $data[$field] = null;
                     continue;
                 }
@@ -2376,8 +2393,8 @@ class FlexApiController extends AbstractApiController
                     $value = $object->getNestedProperty($field);
                 }
 
-                // A column that holds other fields (a `list`) loses the secret ones inside it.
-                $value = $fieldAccess->stripColumnValue((string) $field, $value);
+                // A column that holds other fields (a `list`) loses the blocked ones inside it.
+                $value = $access->columnValue((string) $field, $value);
                 $data[$field] = $value;
 
                 if (in_array($field, $mediaColumns, true)) {
@@ -2387,18 +2404,19 @@ class FlexApiController extends AbstractApiController
                     }
                 }
             }
-        } elseif ($mayRead) {
+        } elseif ($mayRead && !$access->hasFailed()) {
             // No list config: all the data, minus the secret and hidden fields every other endpoint leaves out.
-            // Only for callers who may read objects; a list-only caller gets the keys alone.
+            // Only for callers who may read objects; a list-only caller, or any caller when the blueprint could not
+            // be initialised, gets the keys alone.
             $all = $object->jsonSerialize();
             if (is_array($all)) {
-                $data = array_merge($data, $fieldAccess->stripRow($all));
+                $data = array_merge($data, $access->stripRow($all));
             }
         }
 
         if ($detail) {
             $localKey = $detail['relation']['local_key'];
-            $localValue = $this->getObjectValue($object, $localKey);
+            $localValue = $access->columnValue($localKey, $this->getObjectValue($object, $localKey));
             if ($localValue !== null && $localValue !== '') {
                 $data['__detail'] = [
                     'type'       => $detail['relation']['type'],

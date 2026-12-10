@@ -21,8 +21,9 @@ use function is_string;
  *   filters[field][from]=x / [to]=y   inclusive range: numbers, ISO dates or unix seconds
  *   filters[field][contains]=text     case-insensitive substring, text fields
  *
- * Several operators on one field must all match. An array value (tags, a
- * multi-select) matches when any of its items does.
+ * Several operators on one field must all match. A list of plain values (tags, a
+ * multi-select) matches when any of its items does; any other array (a map, a
+ * nested value) never matches.
  */
 final class ListFilters
 {
@@ -226,24 +227,45 @@ final class ListFilters
     }
 
     /**
-     * Apply a test to a value, or to any item of an array value.
+     * Apply a test to a value, or to any item of a list of plain values. Any other array never matches: what it
+     * holds is not the field's own value.
      *
      * @param mixed $actual
      */
     private static function any($actual, callable $test): bool
     {
-        if (is_array($actual)) {
-            foreach ($actual as $key => $item) {
-                // A file or keyed map stores its names as keys.
-                if ($test($item) || (is_string($key) && is_array($item) && $test($key))) {
-                    return true;
-                }
-            }
-
+        if (!is_array($actual)) {
+            return $test($actual);
+        }
+        if (!self::isValueList($actual)) {
             return false;
         }
+        foreach ($actual as $item) {
+            if ($test($item)) {
+                return true;
+            }
+        }
 
-        return $test($actual);
+        return false;
+    }
+
+    /**
+     * A list of plain values: what a multi-value field (tags, a multiple select) stores.
+     *
+     * @param array<array-key, mixed> $value
+     */
+    private static function isValueList(array $value): bool
+    {
+        if (!array_is_list($value)) {
+            return false;
+        }
+        foreach ($value as $item) {
+            if ($item !== null && !is_scalar($item)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

@@ -26,16 +26,19 @@
     * Directory metadata says per field whether the caller can show it as a list column (`selectable`), so the column chooser also offers fields with `filter: false`
     * Needs Grav 2.2.43 or later. Grav 1.7 and the classic admin stay on the 1.4.x line
 3. [](#bugfix)
-    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, or fields `security@` hides, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
+    * Filters, `sort=` and `fields=` only accept fields the caller may use: never password or 2FA fields, account credentials and tokens, fields `security@` hides (also through a section or list around them), or anything inside those, and filters, `sort=` and `fields=` outside the list columns need `read`. An invalid sort value uses the default order
+    * Filters and `sort=` only take a field the blueprint declares that holds no other fields: not a `list`, `array` or `key-value` field, a dotted group, or one entry of a list such as `connections.0`. A stored value that is an array never matches a filter or decides the sort order, except a list of plain values such as tags
     * Exports, and lists of a directory without `admin.list.fields`, leave out password and 2FA fields, account credentials and fields `security@` hides
     * The sidebar badge counts from the index, like the overview and `/count`, so it no longer hides unpublished objects
     * An explicit deny on `flex.<type>.<action>` is no longer overridden by the old `admin.flex-object.<action>` grant
     * CSV exports also guard cells that start with a newline or spaces before a formula character
     * Value filters on non-toggle fields no longer match empty values (a country `no` or `0` matched every empty field), and stored `true`/`false` strings work for toggles
     * A blueprint with broken YAML no longer stops every API request with an error; it is left out of the sidebar and permissions and reported by the doctor
-    * Password, 2FA and `security@` fields that sit inside a `list` field stay out of exports and list columns, and a `security@` or password field named in `admin.list.fields` is no longer returned, filtered or sorted
+    * Password, 2FA and `security@` fields that sit inside a `list` field stay out of exports and list columns, also when named with an entry number (`connections.0.api_key`), and a `security@` or password field named in `admin.list.fields` is no longer returned, filtered or sorted
+    * The account and group directories keep these rules on their own list columns, and a blueprint that can not be initialised no longer opens every field: filters and sort take the list columns, lists return only plain list column values and the export answers with an error that points at the doctor
+    * An API key scoped to `admin.flex-object.*` only reaches directories without permissions of their own or with a generated `flex.<type>` group
     * Credential names such as `Password` or `Twofa_Secret` are matched whatever their letter case
-    * Detail rows under a parent row (`admin.list.detail`) match their foreign key again for anyone who may list, whatever the field's type or filter setting, instead of showing every row
+    * Detail rows under a parent row (`admin.list.detail`) match their foreign key again for anyone who may list, whatever the field's filter setting, instead of showing every row. Only relations of enabled directories the caller may list count
     * An account that only holds the old `admin.super` no longer sees a directory in the sidebar that is explicitly denied to it
     * `order[]=desc` in a list request no longer raises a PHP warning
     * Removed the unused `FlexRouter` and `SqliteIndexBackend` classes
