@@ -210,7 +210,7 @@ trait DoctorRelations
                 'The storage sets `indexed: false`, so filters, backlinks and delete checks on relation and index fields read every object.',
                 'Remove `indexed: false` from config.data.storage.options.'
             );
-        } elseif ($directory->getIndexFields() === []) {
+        } elseif (self::indexFieldsOf($directory) === []) {
             $items[] = $this->warning(
                 "This directory's storage can't keep index fields, so filters, backlinks and delete checks on relation and index fields read every object.",
                 'Use file, folder or simple storage.'
@@ -283,7 +283,8 @@ trait DoctorRelations
     private function checkDanglingKeys(Flex $flex, FlexDirectory $directory, array $relations): array
     {
         $items = [];
-        $indexFields = $directory->getIndexFields();
+        // A storage that can't be built (checkStorage() says why) has no index to read.
+        $indexFields = $relations !== [] ? (self::indexFieldsOf($directory) ?? []) : [];
         foreach ($relations as $relation) {
             $target = $flex->getDirectory($relation->targetType);
             if (!$target || !$target->isEnabled() || $relation->targetType === 'pages' || !in_array($relation->field, $indexFields, true)) {
@@ -312,5 +313,19 @@ trait DoctorRelations
         }
 
         return $items;
+    }
+
+    /**
+     * The index fields of a directory, or null when its storage can't be built.
+     *
+     * @return list<string>|null
+     */
+    private static function indexFieldsOf(FlexDirectory $directory): ?array
+    {
+        try {
+            return $directory->getIndexFields();
+        } catch (Throwable $e) {
+            return null;
+        }
     }
 }

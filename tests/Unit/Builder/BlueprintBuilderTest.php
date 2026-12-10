@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Tests\Unit\Builder;
 
 use Grav\Common\Config\Config;
+use Grav\Common\Flex\Types\Generic\GenericIndex;
 use Grav\Common\Grav;
 use Grav\Common\Yaml;
+use Grav\Framework\Flex\FlexDirectory;
 use Grav\Plugin\FlexObjects\Builder\BlueprintBuilder;
 use Grav\Plugin\FlexObjects\Builder\BuilderException;
 use Grav\Plugin\FlexObjects\Builder\BuilderModel;
 use Grav\Plugin\FlexObjects\Builder\BuilderSite;
 use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
 use Grav\Plugin\FlexObjects\Doctor;
+use Grav\Plugin\FlexObjects\Flex;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
@@ -60,13 +63,26 @@ YAML;
 
         $locator = $this->createMock(UniformResourceLocator::class);
         $locator->method('isStream')->willReturn(false);
+        // The Flex service the builder lists relation targets from and the doctor checks them against: `authors`
+        // is the one enabled directory (see relationTargets() below).
+        $authors = $this->createMock(FlexDirectory::class);
+        $authors->method('getFlexType')->willReturn('authors');
+        $authors->method('getTitle')->willReturn('Authors');
+        $authors->method('isEnabled')->willReturn(true);
+        $authors->method('getIndex')->willReturnCallback(static fn () => new GenericIndex([], $authors));
+        $flex = $this->createMock(Flex::class);
+        $flex->method('getDirectory')->willReturnCallback(static fn (string $type) => $type === 'authors' ? $authors : null);
+        $flex->method('getDirectories')->willReturn(['authors' => $authors]);
+
         $grav = $this->createMock(Grav::class);
         $grav->method('offsetGet')->willReturnCallback(static fn ($key) => match ($key) {
             'locator' => $locator,
             'config' => new Config([]),
             'plugins' => (object) ['formFieldTypes' => []],
+            'flex_objects' => $flex,
             default => null,
         });
+        $grav->method('offsetExists')->willReturnCallback(static fn ($key) => $key === 'flex_objects');
         (new ReflectionProperty(Grav::class, 'instance'))->setValue(null, $grav);
 
         $this->site = new class ($grav, $this->root) extends BuilderSite {
