@@ -37,7 +37,11 @@ class Doctor
 
     private const BUILT_IN_PROPERTIES = ['key', 'id', 'storage_key', 'timestamp', 'storage_timestamp', 'created_timestamp', 'updated_timestamp', 'published', 'flex_key'];
 
-    public function __construct(private readonly Grav $grav)
+    /**
+     * @param bool $quick For a request (the API's overview and metadata): leave out the checks that read every object
+     *                    of a database directory. The `doctor` command runs them all.
+     */
+    public function __construct(private readonly Grav $grav, private readonly bool $quick = false)
     {
     }
 

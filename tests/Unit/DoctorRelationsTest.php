@@ -66,7 +66,7 @@ class DoctorRelationsTest extends TestCase
     /**
      * @return list<string> The findings of one directory as "level: message".
      */
-    private function check(string $type): array
+    private function check(string $type, bool $quick = false): array
     {
         $this->directories = [];
         foreach (array_keys($this->site) as $name) {
@@ -99,7 +99,7 @@ class DoctorRelationsTest extends TestCase
             default => null,
         });
 
-        $items = (new Doctor($grav))->checkDirectory($this->directories[$type]);
+        $items = (new Doctor($grav, $quick))->checkDirectory($this->directories[$type]);
 
         return array_map(static fn (array $item) => "{$item['level']}: {$item['message']}", $items);
     }
@@ -263,6 +263,21 @@ class DoctorRelationsTest extends TestCase
             'warning: Relation field `author` holds 6 key(s) missing from authors: nobody-a, nobody-b, nobody-c, nobody-d, nobody-e.',
             'warning: Relation field `genres` holds 1 key(s) missing from genres: gone.',
         ], $this->check('books'));
+    }
+
+    #[Test]
+    public function a_request_leaves_the_dangling_key_check_of_a_database_directory_to_the_command(): void
+    {
+        $this->site['books']['rows']['ghost'] = ['author' => 'nobody', 'genres' => ['gone']];
+        $this->site['authors']['config'] = ['data.storage' => ['class' => \Grav\Plugin\FlexObjects\Storage\DatabaseStorage::class]];
+        $dangling = static fn (array $items): array => array_values(array_filter($items, static fn (string $item): bool => str_contains($item, 'missing from')));
+
+        self::assertSame([
+            'warning: Relation field `author` holds 1 key(s) missing from authors: nobody.',
+            'warning: Relation field `genres` holds 1 key(s) missing from genres: gone.',
+        ], $dangling($this->check('books')));
+        // The authors are a database directory: reading every key of it waits for `bin/plugin flex-objects doctor`.
+        self::assertSame(['warning: Relation field `genres` holds 1 key(s) missing from genres: gone.'], $dangling($this->check('books', true)));
     }
 
     #[Test]

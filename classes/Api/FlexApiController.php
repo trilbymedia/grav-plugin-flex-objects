@@ -347,7 +347,7 @@ class FlexApiController extends AbstractApiController
     private function doctorItems(FlexDirectory $directory): array
     {
         try {
-            return (new Doctor($this->grav))->checkDirectory($directory);
+            return (new Doctor($this->grav, quick: true))->checkDirectory($directory);
         } catch (\Throwable $e) {
             return [['level' => 'error', 'message' => $e->getMessage(), 'hint' => '']];
         }

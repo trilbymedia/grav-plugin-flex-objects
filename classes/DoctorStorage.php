@@ -420,15 +420,21 @@ trait DoctorStorage
      *
      * @return list<array{level: string, message: string, hint: string}>
      */
+    private static function usesDatabase(FlexDirectory $directory): bool
+    {
+        $storage = $directory->getConfig('data.storage');
+        $class = is_array($storage) ? ($storage['class'] ?? null) : null;
+
+        return is_string($class) && is_a($class, DatabaseStorage::class, true);
+    }
+
     private function checkScale(FlexDirectory $directory): array
     {
         $type = $directory->getFlexType();
         if ($directory instanceof CandidateDirectory || in_array($type, self::DEDICATED_TYPES, true)) {
             return [];
         }
-        $storage = $directory->getConfig('data.storage');
-        $class = is_array($storage) ? ($storage['class'] ?? null) : null;
-        if (is_string($class) && is_a($class, DatabaseStorage::class, true)) {
+        if (self::usesDatabase($directory)) {
             return [];
         }
 

@@ -290,6 +290,10 @@ trait DoctorRelations
             if (!$target || !$target->isEnabled() || $relation->targetType === 'pages' || !in_array($relation->field, $indexFields, true)) {
                 continue;
             }
+            // Both indexes are read whole: a request leaves that to the `doctor` command when either side is a database.
+            if ($this->quick && (self::usesDatabase($directory) || self::usesDatabase($target))) {
+                continue;
+            }
             try {
                 $known = array_flip(array_map('strval', $target->getIndex()->getKeys()));
                 $missing = [];
