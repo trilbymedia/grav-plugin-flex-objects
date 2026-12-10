@@ -28,6 +28,8 @@ use ReflectionMethod;
 #[CoversClass(FlexApiController::class)]
 class FlexApiControllerMediaTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     private string $tempDir;
     private Config $config;
     private FlexApiController $controller;

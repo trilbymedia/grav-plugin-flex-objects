@@ -29,6 +29,8 @@ use ReflectionMethod;
 #[CoversClass(FlexApiController::class)]
 class FlexApiControllerDraftMediaTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     private const DRAFT = '567e2cd2-4c44-469e-8f02-9af746a3c6d3';
 
     private string $tempDir;
