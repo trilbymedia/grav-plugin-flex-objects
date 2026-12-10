@@ -29,6 +29,8 @@ use ReflectionProperty;
 #[CoversClass(FlexApiController::class)]
 class FlexApiControllerTranslationTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     private FlexApiController $controller;
 
     protected function setUp(): void

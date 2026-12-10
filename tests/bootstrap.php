@@ -20,6 +20,7 @@ declare(strict_types=1);
 
 // 1. This plugin's classes.
 require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/Unit/Api/RestoresErrorHandlers.php';
 
 // 2. Locate the hosting Grav root (holds Grav core + its vendor, incl. PHPUnit).
 $findGravRoot = static function (): ?string {
