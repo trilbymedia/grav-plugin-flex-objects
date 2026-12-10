@@ -48,6 +48,9 @@ class FlexObjectsPlugin extends Plugin
     /** @var string */
     protected const MIN_GRAV_VERSION = '2.2.43';
 
+    /** @var string The first Admin2 with the relation picker; blueprints.yaml asks for it with `if_installed`. */
+    protected const MIN_ADMIN2_VERSION = '2.2.32';
+
     /** @var int[] */
     public $features = [
         'blueprints' => 1000,
@@ -896,7 +899,9 @@ class FlexObjectsPlugin extends Plugin
     public function onApiBlueprintResolved(Event $event): void
     {
         if (($event['context'] ?? null) === 'account') {
-            $event['fields'] = static::groupsAsRelation((array) $event['fields']);
+            if (static::admin2HasRelationPicker()) {
+                $event['fields'] = static::groupsAsRelation((array) $event['fields']);
+            }
 
             return;
         }
@@ -917,6 +922,21 @@ class FlexObjectsPlugin extends Plugin
         $fields = $event['fields'];
         $fields = $this->appendTab($fields, $cacheTab);
         $event['fields'] = $fields;
+    }
+
+    /**
+     * Whether the installed Admin2 has the relation picker. blueprints.yaml asks for it only `if_installed`, and a
+     * plugin copied in by hand skips GPM, so an older Admin2 keeps the plain groups select.
+     */
+    protected static function admin2HasRelationPicker(): bool
+    {
+        $plugin = \Grav\Common\Plugins::getPlugin('admin2');
+        if (!$plugin) {
+            return false;
+        }
+        $version = (string) $plugin->getBlueprint()->get('version');
+
+        return $version !== '' && version_compare($version, static::MIN_ADMIN2_VERSION, '>=');
     }
 
     /**

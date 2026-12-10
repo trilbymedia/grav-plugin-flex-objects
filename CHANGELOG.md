@@ -15,12 +15,12 @@
     * Files uploaded while creating an object wait in a private draft until it is saved
     * A Collections entry in the Admin2 sidebar
 2. [](#improved)
-    * The account editor in Admin2 picks groups with the relation picker
+    * The account editor in Admin2 2.2.32 and later picks groups with the relation picker
     * Deleting or restoring an object that many others point at writes each collection once (a genre that 391 books point at restores in 0.25 s instead of 8.6 s)
     * A restored object on file storage gets its original file back, byte for byte
     * Sorting by a field orders text naturally and gives every page the same order
     * The contacts sample is a short-form blueprint, and the README is rewritten for Grav 2 and Admin2, with sections on relations, database storage and the trash
-    * Needs Grav 2.2.43, PHP 8.3, API 1.1.37 and Admin2 2.2.32. Grav 1.7 and the classic admin stay on the 1.4.x line
+    * Needs Grav 2.2.43, PHP 8.3 and API 1.1.37, and Admin2 2.2.32 where Admin2 is installed (it isn't installed for you). Grav 1.7 and the classic admin stay on the 1.4.x line
     * Bundles grav-db-kit 1.0.8
 3. [](#bugfix)
     * Lists, filters, sorting, search, exports and object responses never include password, 2FA or credential fields, or fields `security@` hides from the caller, and a save only writes the fields the caller may see
