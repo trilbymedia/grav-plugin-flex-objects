@@ -493,6 +493,24 @@ config:
           link: edit
 ```
 
+The thumbnail is a small 40px square by default. For larger previews, give the column a `thumb_size` as a percentage of its width; the image then keeps its own proportions. The same option on a `file` field in the edit form sets its preview size there (default 32px):
+
+```yaml
+config:
+  admin:
+    list:
+      fields:
+        photo:
+          width: 20
+          thumb_size: 100%
+
+form:
+  fields:
+    photo:
+      type: file
+      thumb_size: 50%
+```
+
 The list API returns these previews under the reserved `__media` key of each row, as `{ name, url, thumbnail_url, image, count }` per column. SVG files are not served from `user/data` (they can carry scripts), so an SVG stored there shows its file name.
 
 ## MCP Tools
