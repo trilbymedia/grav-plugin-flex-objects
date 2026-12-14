@@ -13,13 +13,13 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
 /**
- * migrations/0001_flex_storage.php on SQLite: the tables, columns and indexes of the storage contract, idempotent steps, and the auto_migrate policy.
+ * migrations/0001_flex_storage.php and 0002_flex_values_lang.php on SQLite: the tables, columns and indexes of the storage contract, idempotent steps, and the auto_migrate policy.
  */
 #[CoversClass(FlexDb::class)]
 class FlexStorageMigrationTest extends TestCase
 {
     private const OBJECT_COLUMNS = ['type', 'obj_key', 'created_at', 'updated_at', 'data', 'index_json'];
-    private const VALUE_COLUMNS = ['type', 'obj_key', 'field', 'pos', 'val_t', 'val_b', 'val_n', 'val_l', 'sort_rank', 'sort_n', 'sort_s'];
+    private const VALUE_COLUMNS = ['type', 'obj_key', 'field', 'lang', 'pos', 'val_t', 'val_b', 'val_n', 'val_l', 'sort_rank', 'sort_n', 'sort_s'];
 
     private function db(array $config = []): FlexDb
     {
@@ -112,6 +112,8 @@ class FlexStorageMigrationTest extends TestCase
         $by = array_column($columns, null, 'name');
         self::assertSame('INTEGER', $by['pos']['type']);
         self::assertSame('VARCHAR(191)', $by['field']['type']);
+        self::assertSame('VARCHAR(16)', $by['lang']['type']);
+        self::assertSame(1, $by['lang']['notnull']);
         self::assertSame('VARCHAR(191)', $by['val_t']['type']);
         self::assertSame('SMALLINT', $by['val_b']['type']);
         self::assertSame('DOUBLE PRECISION', $by['val_n']['type']);
@@ -122,13 +124,13 @@ class FlexStorageMigrationTest extends TestCase
         foreach (['val_t', 'val_b', 'val_n', 'val_l', 'sort_n', 'sort_s'] as $nullable) {
             self::assertSame(0, $by[$nullable]['notnull'], "{$nullable} may be NULL");
         }
-        self::assertSame(['type' => 1, 'obj_key' => 2, 'field' => 3, 'pos' => 4], array_filter(array_column($columns, 'pk', 'name')), 'Primary key (type, obj_key, field, pos)');
+        self::assertSame(['type' => 1, 'obj_key' => 2, 'field' => 3, 'lang' => 4, 'pos' => 5], array_filter(array_column($columns, 'pk', 'name')), 'Primary key (type, obj_key, field, lang, pos)');
 
         self::assertSame([
-            'ix_flex_values_bool' => ['type', 'field', 'val_b'],
-            'ix_flex_values_number' => ['type', 'field', 'val_n'],
-            'ix_flex_values_sort' => ['type', 'field', 'sort_rank', 'sort_n', 'sort_s'],
-            'ix_flex_values_text' => ['type', 'field', 'val_t'],
+            'ix_flex_values_bool' => ['type', 'field', 'lang', 'val_b'],
+            'ix_flex_values_number' => ['type', 'field', 'lang', 'val_n'],
+            'ix_flex_values_sort' => ['type', 'field', 'lang', 'sort_rank', 'sort_n', 'sort_s'],
+            'ix_flex_values_text' => ['type', 'field', 'lang', 'val_t'],
         ], $this->indexes($c, 'flex_values'));
     }
 
@@ -170,7 +172,7 @@ class FlexStorageMigrationTest extends TestCase
     {
         $db = $this->db();
         $first = $db->migrate();
-        self::assertSame(8, $first, 'kv, objects and its index, values and its four indexes');
+        self::assertSame(14, $first, 'kv, objects and its index, values and its four indexes; then values again with languages');
 
         self::assertSame(0, $db->migrate());
         self::assertSame([], $db->migrator()->pending());
@@ -186,14 +188,17 @@ class FlexStorageMigrationTest extends TestCase
         $c->insert('flex_objects', ['type' => 'books', 'obj_key' => 'keep', 'created_at' => 1, 'updated_at' => 1, 'data' => '{}']);
 
         // A crash between a step and its tracking row replays that step: run all of them twice more with no tracking.
-        $migration = $db->migrator()->migrations()['0001_flex_storage'];
+        $c->insert('flex_values', ['type' => 'books', 'obj_key' => 'keep', 'field' => 'title', 'lang' => 'fr', 'pos' => -1, 'sort_rank' => 0]);
         foreach ([1, 2] as $_) {
-            foreach ($migration->steps($c->dialect()) as $step => $run) {
-                $run($c);
+            foreach (['0001_flex_storage', '0002_flex_values_lang'] as $name) {
+                foreach ($db->migrator()->migrations()[$name]->steps($c->dialect()) as $step => $run) {
+                    $run($c);
+                }
             }
         }
 
         self::assertSame(1, (int)$c->fetchValue('SELECT COUNT(*) FROM flex_objects'), 'Replayed steps never drop or recreate a table');
+        self::assertSame(1, (int)$c->fetchValue('SELECT COUNT(*) FROM flex_values'), 'The values table with languages is never dropped again');
         self::assertCount(1, $this->indexes($c, 'flex_objects'));
         self::assertCount(4, $this->indexes($c, 'flex_values'));
     }
@@ -253,7 +258,7 @@ class FlexStorageMigrationTest extends TestCase
 
         $db->assertReady();
 
-        self::assertSame(['policy' => 'sqlite', 'pending' => 0, 'applied' => 8], $db->ensureSchema());
+        self::assertSame(['policy' => 'sqlite', 'pending' => 0, 'applied' => 14], $db->ensureSchema());
         self::assertNotNull($db->kv()->get('migrations.complete'), 'The fingerprint is stored, so later requests skip the check');
 
         // A new request: a new service over the same database applies nothing.
@@ -285,10 +290,10 @@ class FlexStorageMigrationTest extends TestCase
         }
 
         self::assertFalse($db->connection()->dialect()->tableExists($db->connection()->pdo(), 'flex_objects'));
-        self::assertSame(['policy' => 'manual', 'pending' => 8, 'applied' => 0], $db->ensureSchema());
+        self::assertSame(['policy' => 'manual', 'pending' => 14, 'applied' => 0], $db->ensureSchema());
 
         // The CLI migrates whatever the policy says, and the next check passes.
-        self::assertSame(8, $db->migrate());
+        self::assertSame(14, $db->migrate());
         $db->assertReady();
     }
 
@@ -311,13 +316,14 @@ class FlexStorageMigrationTest extends TestCase
         self::assertSame('flex_', $before['prefix']);
         self::assertSame(['flex_objects' => false, 'flex_values' => false], $before['tables']);
         self::assertCount(8, $before['pending']['0001_flex_storage']);
+        self::assertCount(6, $before['pending']['0002_flex_values_lang']);
 
         $db->migrate();
 
         $after = $db->status();
         self::assertSame(['flex_objects' => true, 'flex_values' => true], $after['tables']);
         self::assertSame([], $after['pending']);
-        self::assertSame(8, $after['applied_steps']);
+        self::assertSame(14, $after['applied_steps']);
     }
 
     #[Test]
@@ -325,6 +331,39 @@ class FlexStorageMigrationTest extends TestCase
     {
         $db = $this->db();
 
-        self::assertSame(['0001_flex_storage'], array_keys($db->migrator()->migrations()));
+        self::assertSame(['0001_flex_storage', '0002_flex_values_lang'], array_keys($db->migrator()->migrations()));
+    }
+
+    #[Test]
+    public function migration_0002_rebuilds_a_values_table_without_languages_and_forgets_the_reindex_state(): void
+    {
+        $db = $this->db();
+        $c = $db->connection();
+        $db->migrator()->bootstrap();
+
+        // A database migrated by 2.0.0: 0001 only, values written and the reindex state of a directory in the kv table.
+        $first = $db->migrator()->migrations()['0001_flex_storage'];
+        foreach ($first->steps($c->dialect()) as $run) {
+            $run($c);
+        }
+        $c->insert('flex_objects', ['type' => 'books', 'obj_key' => 'dune', 'created_at' => 1, 'updated_at' => 1, 'data' => '{"title":"Dune"}']);
+        $c->insert('flex_values', ['type' => 'books', 'obj_key' => 'dune', 'field' => 'title', 'pos' => -1, 'val_t' => 'Dune', 'sort_rank' => 2]);
+        $db->kv()->set('values:' . sha1('books'), '{"fp":"old","ready":{"title":"v2q"},"target":{"title":"v2q"}}');
+        $db->kv()->set('other', 'kept');
+        self::assertFalse($c->dialect()->columnExists($c->pdo(), 'flex_values', 'lang'));
+
+        $second = $db->migrator()->migrations()['0002_flex_values_lang'];
+        foreach ($second->steps($c->dialect()) as $run) {
+            $run($c);
+        }
+
+        self::assertTrue($c->dialect()->columnExists($c->pdo(), 'flex_values', 'lang'));
+        self::assertSame(0, (int)$c->fetchValue('SELECT COUNT(*) FROM flex_values'), 'Derived rows are rebuilt by the reindex, not copied');
+        self::assertSame(1, (int)$c->fetchValue('SELECT COUNT(*) FROM flex_objects'), 'Objects are never touched');
+        $fresh = new FlexDb();
+        $fresh->useConnection($c);
+        self::assertNull($fresh->kv()->get('values:' . sha1('books')), 'The reindex state is gone, so every field is backfilled');
+        self::assertSame('kept', $fresh->kv()->get('other'));
+        self::assertCount(4, $this->indexes($c, 'flex_values'));
     }
 }
