@@ -41,7 +41,9 @@ tools:
       whether deleted objects go to a trash (`enabled`), for how many days
       (`days`) and, for callers who may delete, how many entries it holds
       (`count`), and `storage`: where its objects are kept (`type`: `files` or
-      `database`). Use get_blueprint for the full field definitions.
+      `database`). A directory with translated content also has `translate`:
+      the `source` language of its base data and the translatable `fields`.
+      Use get_blueprint for the full field definitions.
     method: GET
     path: /flex-objects/{type}/metadata
     permission: api.access
@@ -74,7 +76,11 @@ tools:
       none), its display name in `__label`, and `__related`: for each relation
       field, the key and label of the object (or objects) it points at. A
       relation field filters by key, e.g. {"author": {"in": "tolkien,herbert"}}.
-      Use get_object for one object with everything on it.
+      In a directory with translated content, `lang` lists, searches, filters
+      and sorts on that language's values (falling back to the source language
+      where a field isn't translated) and `untranslated` keeps the objects whose
+      translation into a language isn't complete. Use get_object for one
+      object with everything on it.
     method: GET
     path: /flex-objects/{type}
     input:
@@ -92,6 +98,8 @@ tools:
           additionalProperties: true
         keys: { type: string, description: "Comma-separated object keys: only these objects" }
         include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+        lang: { type: string, description: "Language code, e.g. fr: the rows in that language (directories with translated content only)" }
+        untranslated: { type: string, description: "Language code: only objects whose translation into it isn't complete" }
 
   - name: get_object
     title: Get a Flex object
@@ -99,7 +107,10 @@ tools:
       Return one Flex object with every stored field, plus `key`, a read-only
       `__meta` block (type, key, storage key and path), its display name in
       `__label` and, in `__related`, the key and label of every object its
-      relation fields point at. `include` adds those objects themselves.
+      relation fields point at. `include` adds those objects themselves. In a
+      directory with translated content, `lang` returns the object in that
+      language, and `__meta` gives its `language`, the `source_language`, the
+      `translatable` fields and the status of each translation.
     method: GET
     path: /flex-objects/{type}/{key}
     input:
@@ -108,6 +119,7 @@ tools:
         type: { type: string, description: "Directory type, e.g. contacts" }
         key: { type: string, description: "Object key, as returned by list_objects" }
         include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+        lang: { type: string, description: "Language code, e.g. fr: the object in that language (directories with translated content only)" }
 
   - name: list_related
     title: List related Flex objects
@@ -181,10 +193,14 @@ tools:
       Change one or more fields of a Flex object. Only the fields sent in
       `object` are changed; a null value removes that field. Field names and
       validation rules are the directory blueprint's (get_blueprint). Returns the
-      whole object after the update.
+      whole object after the update. With `lang` (a language other than the
+      source), the translatable fields in `object` are written into that
+      language's translation, an empty value removes one, and shared fields
+      sent anyway are left alone and listed in `ignored`.
     method: PATCH
     path: /flex-objects/{type}/{key}
     body: object
+    query: [lang]
     input:
       type: object
       required: [type, key, object]
@@ -195,6 +211,7 @@ tools:
           type: object
           description: "The fields to change, named per the directory blueprint; null removes a field"
           additionalProperties: true
+        lang: { type: string, description: "Language code, e.g. fr: write the translation into this language instead of the base data" }
 
   - name: delete_object
     title: Delete a Flex object
@@ -221,9 +238,12 @@ tools:
       Apply one action to up to 500 objects of a Flex directory. `update` sets
       the fields in `data` on every listed object; `delete` removes them. Each
       key is handled on its own, so the result lists every key with `ok` and an
-      `error` for the ones that failed, plus totals.
+      `error` for the ones that failed, plus totals. With `lang`, an update
+      writes the translatable fields in `data` into that language's
+      translations, as update_object does.
     method: POST
     path: /flex-objects/{type}/batch
+    query: [lang]
     annotations: { destructive: true }
     input:
       type: object
@@ -239,6 +259,7 @@ tools:
           type: object
           description: "For update: the fields to set, named per the directory blueprint"
           additionalProperties: true
+        lang: { type: string, description: "Language code, e.g. fr: for update, write into this language's translations" }
 
   - name: list_trash
     title: List the trash of a Flex directory
@@ -316,3 +337,20 @@ tools:
         type: { type: string, description: "Directory type, e.g. contacts" }
         key: { type: string, description: "Object key, as returned by list_objects" }
         filename: { type: string, description: "File name as listed by list_media" }
+
+  - name: remove_translation
+    title: Remove a translation of a Flex object
+    description: >
+      Remove every translated value an object holds for one language, so that
+      language falls back to the source language again. The base data and the
+      other languages stay as they are. Fails with a validation error for the
+      source language, and for a directory without translated content. Returns
+      the status of each translation afterwards.
+    method: DELETE
+    path: /flex-objects/{type}/{key}/translations/{lang}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. books" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        lang: { type: string, description: "Language code of the translation to remove, e.g. fr" }

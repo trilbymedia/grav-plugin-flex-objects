@@ -71,7 +71,30 @@ class McpManifestTest extends TestCase
             'flex_restore_trash',
             'flex_list_media',
             'flex_delete_media',
+            'flex_remove_translation',
         ], array_column($this->collector->tools(), 'name'));
+    }
+
+    #[Test]
+    public function the_object_tools_take_a_language(): void
+    {
+        $tools = array_column($this->collector->tools(), null, 'name');
+
+        foreach (['flex_list_objects', 'flex_get_object', 'flex_update_object', 'flex_batch_objects'] as $name) {
+            $lang = $tools[$name]['input_schema']['properties']['lang'] ?? null;
+            self::assertSame('string', $lang['type'] ?? null, $name);
+            self::assertNotContains('lang', $tools[$name]['input_schema']['required'] ?? [], "{$name}: lang is optional");
+        }
+        // A write sends `lang` in the query string, as `?lang=`, never in the body.
+        foreach (['flex_update_object', 'flex_batch_objects'] as $name) {
+            self::assertSame(['lang'], $tools[$name]['query'] ?? null, $name);
+        }
+        self::assertSame('string', $tools['flex_list_objects']['input_schema']['properties']['untranslated']['type'] ?? null);
+
+        $remove = $tools['flex_remove_translation'];
+        self::assertSame(['DELETE', '/flex-objects/{type}/{key}/translations/{lang}'], [$remove['method'], $remove['path']]);
+        self::assertSame(['type', 'key', 'lang'], $remove['path_params']);
+        self::assertNull($remove['permission'], 'the route checks the directory\'s update permission');
     }
 
     #[Test]
@@ -147,7 +170,7 @@ class McpManifestTest extends TestCase
 
         // The route decides per directory (api.contacts.read, ...); a manifest
         // permission would hide these from keys scoped to one directory.
-        foreach (['flex_list_objects', 'flex_get_object', 'flex_list_related', 'flex_get_references', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_trash', 'flex_restore_trash', 'flex_list_media', 'flex_delete_media'] as $name) {
+        foreach (['flex_list_objects', 'flex_get_object', 'flex_list_related', 'flex_get_references', 'flex_create_object', 'flex_update_object', 'flex_delete_object', 'flex_list_trash', 'flex_restore_trash', 'flex_list_media', 'flex_delete_media', 'flex_remove_translation'] as $name) {
             self::assertNull($tools[$name], $name);
         }
         foreach (['flex_list_directories', 'flex_get_directory', 'flex_get_blueprint'] as $name) {
