@@ -308,7 +308,9 @@ trait ServesTranslations
     /**
      * DELETE /flex-objects/{type}/{key}/translations/{lang}: remove one translation of an object. A separate route, so
      * a request that lost its query string can never delete the object itself. Needs `update`; refuses the source
-     * language (422). Values of fields the caller may not write stay. Answers the object's new status map.
+     * language (422), and answers a caller who may read none of the translatable fields as a directory that isn't
+     * translatable (422). Values of fields the caller may not read or may not write stay; when nothing else is there,
+     * the object isn't saved. Answers the object's new status map.
      */
     public function deleteTranslation(ServerRequestInterface $request): ResponseInterface
     {
@@ -318,7 +320,8 @@ trait ServesTranslations
         $this->requireFlexPermission($request, $directory, 'update');
 
         $config = $this->translateConfig($directory);
-        if ($config === null) {
+        $access = $this->fieldInfo($directory, $request)['access'];
+        if ($config === null || $this->translatablePaths($directory, $access) === []) {
             throw new ValidationException("'{$type}' has no translations: none of its fields is translatable on this site.");
         }
 
@@ -337,7 +340,6 @@ trait ServesTranslations
         }
         $object = $object->getTranslationBase();
 
-        $access = $this->fieldInfo($directory, $request)['access'];
         if ($config->isSupported($lang)) {
             $translation = $object->getTranslation($lang, true);
             if ($translation instanceof FlexObject && $translation->isTranslation()) {
@@ -345,30 +347,37 @@ trait ServesTranslations
             }
         }
 
-        // A field the caller may not write keeps its translated value: only the rest of the translation goes. The
-        // language may be one the site no longer supports, so the base object's overlay is written directly, as
-        // `translations prune` does (core writes the languages changed on the base and keeps the others as stored).
+        // A field the caller may not read or may not write keeps its translated value: only the rest of the
+        // translation goes. The language may be one the site no longer supports, so the base object's overlay is
+        // written directly, as `translations prune` does (core writes the languages changed on the base and keeps the
+        // others as stored).
         $own = $config->getOwnValues([FlexTranslateConfig::KEY => $object->getTranslationOverlay()], $lang);
-        $kept = array_filter(array_keys($own), static fn (string $path): bool => $access->isWriteBlocked($path));
+        $kept = array_filter(array_keys($own), static fn (string $path): bool => $access->isBlocked($path) || $access->isWriteBlocked($path));
         try {
             if ($kept === []) {
-                $object->removeTranslation($lang);
+                $saved = $object->removeTranslation($lang);
             } else {
                 $values = [];
                 foreach ($kept as $path) {
                     FlexTranslateConfig::setPath($values, $path, $own[$path]);
                 }
                 $overlay = $object->getTranslationOverlay();
-                $overlay[$lang] = $values;
-                $object->setNestedProperty(FlexTranslateConfig::KEY, $overlay);
-                $object->save();
+                // Nothing of the language is the caller's to remove (the same values, in any order): no save.
+                $saved = $values != ($overlay[$lang] ?? null);
+                if ($saved) {
+                    $overlay[$lang] = $values;
+                    $object->setNestedProperty(FlexTranslateConfig::KEY, $overlay);
+                    $object->save();
+                }
             }
         } catch (\Exception $e) {
             throw $this->saveFailure('Failed to remove the translation: ', $e);
         }
 
         $status = $object->getTranslationStatus($this->translatablePaths($directory, $access));
-        $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
+        if ($saved) {
+            $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
+        }
 
         return ApiResponse::create(
             ['translations' => $status === [] ? new \stdClass() : $status],

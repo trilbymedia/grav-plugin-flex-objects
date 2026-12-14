@@ -49,6 +49,8 @@ class FlexApiControllerContentLanguageTest extends TestCase
     /** @var list<string> */
     private array $granted = [];
     private ?FlexApiController $controller = null;
+    /** @var list<string> The admin events the controller fired. */
+    private array $events = [];
 
     public static function setUpBeforeClass(): void
     {
@@ -95,6 +97,7 @@ class FlexApiControllerContentLanguageTest extends TestCase
         $this->super = true;
         $this->granted = [];
         $this->controller = null;
+        $this->events = [];
 
         $grav = Grav::instance();
         $db = new FlexDb();
@@ -118,6 +121,12 @@ class FlexApiControllerContentLanguageTest extends TestCase
                 . "  header.label:\n    type: text\n",
             'memos' => "  title:\n    type: text\n    list: true\n"
                 . "  remark:\n    type: text\n    translate: true\n    security@: admin.super\n",
+            // `tagline` and `motto` are translatable fields the blueprint's filter drops from every write; `reset` is
+            // a name the API never shows (a credential name), so nobody may read it.
+            'cards' => "  title:\n    type: text\n    translate: true\n"
+                . "  tagline:\n    type: text\n    translate: true\n    disabled: true\n"
+                . "  motto:\n    type: text\n    translate: true\n    validate:\n      ignore: true\n"
+                . "  reset:\n    type: text\n    translate: true\n",
         ];
         $this->directories = [];
         foreach ($site as $type => $fields) {
@@ -594,6 +603,69 @@ class FlexApiControllerContentLanguageTest extends TestCase
         self::assertSame(['fr' => ['remark' => 'R fr']], $this->stored('memos', 'one')['_translations']);
     }
 
+    #[Test]
+    public function removing_a_translation_for_a_caller_who_may_read_no_translatable_field_answers_as_a_plain_directory(): void
+    {
+        $this->put('memos', 'one', ['title' => 'One', 'remark' => 'R', '_translations' => ['fr' => ['remark' => 'R fr'], 'de' => ['old' => 'Alt']]]);
+        $this->put('memos', 'two', ['title' => 'Two', '_translations' => ['fr' => ['old' => 'Ancien']]]);
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.memos.list', 'flex.memos.read', 'flex.memos.update'];
+        $this->controller = null;
+
+        // 422 as in a directory that isn't translatable, with the ETag a `?lang=fr` read gave them or without one,
+        // and nothing is touched: not the value they may not read, not an orphaned value they can't see either.
+        $etag = $this->etag($this->call('show', ['type' => 'memos', 'key' => 'one'], ['lang' => 'fr']));
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'memos', 'key' => 'one', 'lang' => 'fr'], [], null, $etag));
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'memos', 'key' => 'one', 'lang' => 'fr']));
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'memos', 'key' => 'one', 'lang' => 'de']));
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'memos', 'key' => 'two', 'lang' => 'fr']));
+        self::assertSame(['fr' => ['remark' => 'R fr'], 'de' => ['old' => 'Alt']], $this->stored('memos', 'one')['_translations']);
+        self::assertSame(['fr' => ['old' => 'Ancien']], $this->stored('memos', 'two')['_translations']);
+        self::assertSame([], $this->events);
+    }
+
+    #[Test]
+    public function removing_a_translation_keeps_values_the_caller_may_not_read_and_saves_nothing_when_nothing_goes(): void
+    {
+        // `reset` is never shown to anyone, so even a super admin's removal keeps it.
+        $this->put('cards', 'one', ['title' => 'One', '_translations' => ['fr' => ['title' => 'Un', 'reset' => 'r fr']]]);
+        $data = $this->json($this->call('deleteTranslation', ['type' => 'cards', 'key' => 'one', 'lang' => 'fr']))['data'];
+        self::assertSame(['fr' => 'missing', 'de' => 'missing'], $data['translations']);
+        self::assertSame(['fr' => ['reset' => 'r fr']], $this->stored('cards', 'one')['_translations']);
+        self::assertSame(['onAdminAfterSave'], $this->events);
+
+        // Asked again, nothing in French is the caller's to remove: the object isn't saved (its folder is read-only
+        // here, so a save would fail) and no save event fires.
+        $this->events = [];
+        $folder = self::$root . '/data/cards/one';
+        chmod($folder, 0555);
+        try {
+            $response = $this->call('deleteTranslation', ['type' => 'cards', 'key' => 'one', 'lang' => 'fr']);
+        } finally {
+            chmod($folder, 0775);
+        }
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['fr' => 'missing', 'de' => 'missing'], $this->json($response)['data']['translations']);
+        self::assertSame(['fr' => ['reset' => 'r fr']], $this->stored('cards', 'one')['_translations']);
+        self::assertSame([], $this->events);
+
+        // The same for a field the caller may read but not write.
+        $this->put('books', 'silmarillion', ['title' => 'The Silmarillion', 'internal' => 'shelf 9', '_translations' => ['fr' => ['internal' => 'rayon 9']]]);
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.update'];
+        $folder = self::$root . '/data/books/silmarillion';
+        chmod($folder, 0555);
+        try {
+            $response = $this->call('deleteTranslation', ['type' => 'books', 'key' => 'silmarillion', 'lang' => 'fr']);
+        } finally {
+            chmod($folder, 0775);
+        }
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['fr' => ['internal' => 'rayon 9']], $this->stored('books', 'silmarillion')['_translations']);
+        self::assertSame([], $this->events);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /**
@@ -646,6 +718,11 @@ class FlexApiControllerContentLanguageTest extends TestCase
             || ($this->super && !in_array($permission, ['admin.super', 'api.super'], true)));
         $controller->method('resolvePermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
         $controller->method('translateLabel')->willReturnArgument(0);
+        $controller->method('fireAdminEvent')->willReturnCallback(function (string $name, array $data = []): \RocketTheme\Toolbox\Event\Event {
+            $this->events[] = $name;
+
+            return new \RocketTheme\Toolbox\Event\Event($data);
+        });
         $resolver = $this->createMock(PermissionResolver::class);
         $resolver->method('resolve')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
         $resolver->method('resolveExact')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
