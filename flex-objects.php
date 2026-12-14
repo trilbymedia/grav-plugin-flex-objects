@@ -876,6 +876,8 @@ class FlexObjectsPlugin extends Plugin
         $routes->get('/flex-objects/{type}/{key}/related/{name}', [$controller, 'related']);
         // What deleting an object would change (blocked, cleared, also deleted), for the delete confirmation.
         $routes->get('/flex-objects/{type}/{key}/references', [$controller, 'references']);
+        // Remove one translation of an object (a route of its own, so a lost query string never deletes the object).
+        $routes->delete('/flex-objects/{type}/{key}/translations/{lang}', [$controller, 'deleteTranslation']);
 
         // Object media — stored alongside the object file in folder-based
         // directories (e.g. user-data://flex-objects/contacts/{id}).

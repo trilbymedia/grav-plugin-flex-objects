@@ -1,0 +1,361 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Grav\Plugin\FlexObjects\Api;
+
+use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexObject;
+use Grav\Framework\Flex\FlexTranslateConfig;
+use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Plugin\Api\Exceptions\NotFoundException;
+use Grav\Plugin\Api\Exceptions\ValidationException;
+use Grav\Plugin\Api\Response\ApiResponse;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use function array_key_exists;
+use function in_array;
+use function is_array;
+use function is_string;
+
+/**
+ * Translated content in the API (Flex Objects 2, Phase 5B). A directory whose fields have `translate: true` on a site
+ * with more than one language keeps one value per language for those fields, in an overlay inside the object's own
+ * record (`_translations.<lang>`, see core's {@see FlexTranslateConfig}). A client never sends or gets that overlay:
+ * it reads and writes one language at a time with `?lang=`, and the server merges the values into the overlay.
+ *
+ * - Every directory loads its objects in the source language unless the request asks for another one, so what the
+ *   API answers never depends on the site's active language ({@see pinContentLanguages()}).
+ * - `lang` that is malformed or not a site language answers 422 with the supported list. A directory that isn't
+ *   translatable ignores it.
+ * - In a language other than the source, only translatable fields are written; anything else sent is left alone and
+ *   named in `ignored`.
+ *
+ * @internal
+ */
+trait ServesTranslations
+{
+    /** The synthetic list field of database storage holding the languages whose translation is complete. */
+    private const COMPLETE_FIELD = '__complete';
+
+    /** A language code as Grav's `system.languages.supported` takes them: `fr`, `pt-br`, `zh_TW`. */
+    private const LANGUAGE_CODE = '/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?$/D';
+
+    private bool $contentLanguagesPinned = false;
+
+    /**
+     * Load every directory's objects in its source language for the rest of this request. Core decides the content
+     * language per request otherwise, and an API request without an admin session (a public route, an API key) would
+     * then load the site's active language. Handlers that take `?lang=` switch their own directory with
+     * {@see contentLanguage()}.
+     */
+    private function pinContentLanguages(iterable $directories): void
+    {
+        if ($this->contentLanguagesPinned) {
+            return;
+        }
+        $this->contentLanguagesPinned = true;
+
+        foreach ($directories as $directory) {
+            if ($directory instanceof FlexDirectory && method_exists($directory, 'setContentLanguage')) {
+                // '' is "no language asked for": the directory loads its source language.
+                $directory->setContentLanguage('');
+            }
+        }
+    }
+
+    /**
+     * The translate settings of a directory, or null when it isn't translatable (or core is older than 2.2.46).
+     */
+    private function translateConfig(FlexDirectory $directory): ?FlexTranslateConfig
+    {
+        if (!method_exists($directory, 'getTranslateConfig')) {
+            return null;
+        }
+        try {
+            $config = $directory->getTranslateConfig();
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return $config->isEnabled() ? $config : null;
+    }
+
+    /**
+     * The language a request reads or writes, from `?lang=`, and the directory set to load its objects in it.
+     *
+     * @return string|null The language when it is not the source language; null for the source view, and for a
+     *                     directory that isn't translatable (which ignores `lang`).
+     * @throws ValidationException 422 for a malformed or unsupported language.
+     */
+    private function contentLanguage(FlexDirectory $directory, ServerRequestInterface $request): ?string
+    {
+        $config = $this->translateConfig($directory);
+        if ($config === null) {
+            return null;
+        }
+
+        $lang = $this->requestedLanguage($config, $request->getQueryParams()['lang'] ?? null, 'lang');
+        $lang = $lang === $config->getSource() ? null : $lang;
+        $directory->setContentLanguage($lang ?? $config->getSource());
+
+        return $lang;
+    }
+
+    /**
+     * A language named by a query parameter: null when it is missing or empty.
+     *
+     * @throws ValidationException 422 for a malformed or unsupported language.
+     */
+    private function requestedLanguage(FlexTranslateConfig $config, mixed $value, string $param): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (!is_string($value) || preg_match(self::LANGUAGE_CODE, $value) !== 1 || !$config->isSupported($value)) {
+            $supported = implode(', ', $config->getLanguages());
+            $shown = is_string($value) && preg_match(self::LANGUAGE_CODE, $value) === 1 ? "'{$value}'" : 'that value';
+            $message = "`{$param}` must be one of the site's languages ({$supported}), not {$shown}.";
+
+            throw new ValidationException($message, [['field' => $param, 'message' => $message, 'supported' => $config->getLanguages()]]);
+        }
+
+        return $value;
+    }
+
+    /**
+     * The object as a language shows it: a translated instance (fallback applied) for a language, the base object for
+     * the source view. Objects of a directory that isn't translatable come back as they are.
+     */
+    private function inLanguage(FlexObjectInterface $object, ?string $lang): FlexObjectInterface
+    {
+        if (!$object instanceof FlexObject || !method_exists($object, 'getTranslation')) {
+            return $object;
+        }
+        if ($lang === null) {
+            return $object->isTranslation() ? $object->getTranslationBase() : $object;
+        }
+        if ($object->isTranslation() && $object->getLanguage() === $lang) {
+            return $object;
+        }
+
+        return $object->getTranslationBase()->getTranslation($lang, true) ?? $object;
+    }
+
+    /**
+     * Translatable field paths the caller may read, in form order.
+     *
+     * @return list<string>
+     */
+    private function translatablePaths(FlexDirectory $directory, FieldAccess $access): array
+    {
+        $config = $this->translateConfig($directory);
+        if ($config === null) {
+            return [];
+        }
+
+        return array_values(array_filter($config->getFields(), static fn (string $path): bool => !$access->isBlocked($path)));
+    }
+
+    /**
+     * The translation part of an object's `__meta`: `language`, `source_language`, `translatable` and `translations`
+     * (the status of every language but the source). Only `translatable: []` for a directory that isn't translatable.
+     *
+     * @return array<string, mixed>
+     */
+    private function translationMeta(FlexDirectory $directory, FlexObjectInterface $object, FieldAccess $access): array
+    {
+        $config = $this->translateConfig($directory);
+        if ($config === null || !$object instanceof FlexObject || !method_exists($object, 'getTranslationStatus')) {
+            return ['translatable' => []];
+        }
+
+        $status = $object->getTranslationStatus();
+
+        return [
+            'language' => $object->getLanguage(),
+            'source_language' => $config->getSource(),
+            'translatable' => $this->translatablePaths($directory, $access),
+            'translations' => $status === [] ? new \stdClass() : $status,
+        ];
+    }
+
+    /**
+     * The `translate` block of the directory metadata, or null when the directory isn't translatable.
+     *
+     * @return array{source: string, fields: list<string>}|null
+     */
+    private function translateMetadata(FlexDirectory $directory, FieldAccess $access): ?array
+    {
+        $config = $this->translateConfig($directory);
+
+        return $config === null ? null : ['source' => $config->getSource(), 'fields' => $this->translatablePaths($directory, $access)];
+    }
+
+    /**
+     * The ETag of a translated instance: a keyed hash of its language and that language's own stored values only, so
+     * a translator in one language never conflicts with one in another, nor with an edit of the shared fields or of
+     * the source text. A change to the same language's values still answers 409.
+     */
+    private function translationEtag(FlexDirectory $directory, FlexObject $object): string
+    {
+        $lang = $object->getLanguage();
+        $json = json_encode([$directory->getFlexType(), (string) $object->getKey(), 'lang', $lang, $object->getTranslationOverlay($lang)], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
+
+        return substr(hash_hmac('sha256', (string) $json, self::etagKey()), 0, 32);
+    }
+
+    /**
+     * A body split for a translation: the values of translatable fields (nested as the form sends them) and the
+     * dotted paths of everything else that was sent, which a translation never writes.
+     *
+     * @param array<array-key, mixed> $body
+     * @return array{0: array<string, mixed>, 1: list<string>, 2: list<string>} Translatable values, their paths, ignored paths.
+     */
+    private function splitTranslationBody(FlexTranslateConfig $config, array $body): array
+    {
+        $fields = $config->getFields();
+        $values = [];
+        $paths = [];
+        $ignored = [];
+
+        $walk = static function (array $data, string $prefix) use (&$walk, $config, $fields, &$values, &$paths, &$ignored): void {
+            foreach ($data as $key => $value) {
+                $path = $prefix . $key;
+                if ($config->isField($path)) {
+                    FlexTranslateConfig::setPath($values, $path, $value);
+                    $paths[] = $path;
+                    continue;
+                }
+                if (is_array($value) && $value !== [] && !array_is_list($value)) {
+                    foreach ($fields as $field) {
+                        if (str_starts_with($field, $path . '.')) {
+                            $walk($value, $path . '.');
+                            continue 2;
+                        }
+                    }
+                }
+                $ignored[] = $path;
+            }
+        };
+        $walk($body, '');
+
+        return [$values, $paths, $ignored];
+    }
+
+    /**
+     * Write values sent for a language into an object's translation: only translatable fields the caller may write,
+     * validated and filtered by the blueprint, and stored even when a value equals the one the language falls back to
+     * (the client sends only what the translator changed). `''` removes the language's own value.
+     *
+     * @param array<string, mixed> $values Nested translatable values, see {@see splitTranslationBody()}.
+     * @param list<string> $paths
+     * @return FlexObject The translated instance, saved.
+     */
+    private function writeTranslation(FlexDirectory $directory, FlexObject $translation, array $values, array $paths, ServerRequestInterface $request): FlexObject
+    {
+        $write = $this->writableBody($directory, $values, $this->storedData($translation), $request);
+        if ($write !== []) {
+            $this->updateObject($directory, $translation, $write, [], $request);
+        }
+
+        $forced = [];
+        foreach ($paths as $path) {
+            if (self::hasPath($write, $path)) {
+                $forced[$path] = $translation->getNestedProperty($path);
+            }
+        }
+        if ($forced !== []) {
+            $translation->setTranslatedValues($forced);
+        }
+        $translation->save();
+
+        return $translation;
+    }
+
+    /**
+     * Whether nested data holds a dotted path, whatever its value (null included).
+     *
+     * @param array<array-key, mixed> $data
+     */
+    private static function hasPath(array $data, string $path): bool
+    {
+        if (array_key_exists($path, $data)) {
+            return true;
+        }
+        $parts = explode('.', $path);
+        $last = array_pop($parts);
+        $parent = $parts === [] ? $data : FlexTranslateConfig::getPath($data, implode('.', $parts));
+
+        return is_array($parent) && array_key_exists($last, $parent);
+    }
+
+    /**
+     * DELETE /flex-objects/{type}/{key}/translations/{lang}: remove one translation of an object. A separate route, so
+     * a request that lost its query string can never delete the object itself. Needs `update`; refuses the source
+     * language (422). Values of fields the caller may not write stay. Answers the object's new status map.
+     */
+    public function deleteTranslation(ServerRequestInterface $request): ResponseInterface
+    {
+        $type = $this->getRouteParam($request, 'type');
+        $directory = $this->resolveDirectory($type);
+        $this->assertGenericWriteAllowed($directory);
+        $this->requireFlexPermission($request, $directory, 'update');
+
+        $config = $this->translateConfig($directory);
+        if ($config === null) {
+            throw new ValidationException("'{$type}' has no translations: none of its fields is translatable on this site.");
+        }
+
+        $lang = (string) $this->getRouteParam($request, 'lang');
+        if (preg_match(self::LANGUAGE_CODE, $lang) !== 1) {
+            throw new ValidationException('The language must be a language code such as `fr`.', [['field' => 'lang', 'message' => 'Not a language code.']]);
+        }
+        if ($lang === $config->getSource()) {
+            throw new ValidationException("'{$lang}' is the source language of '{$type}': its values are the item itself, not a translation.", [['field' => 'lang', 'message' => 'The source language has no translation to remove.']]);
+        }
+
+        $key = $this->getRouteParam($request, 'key');
+        $object = $directory->getObject($key);
+        if (!$object instanceof FlexObject) {
+            throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
+        }
+        $object = $object->getTranslationBase();
+
+        $access = $this->fieldInfo($directory, $request)['access'];
+        if ($config->isSupported($lang)) {
+            $translation = $object->getTranslation($lang, true);
+            if ($translation instanceof FlexObject && $translation->isTranslation()) {
+                $this->validateEtag($request, $this->translationEtag($directory, $translation));
+            }
+        }
+
+        // A field the caller may not write keeps its translated value: only the rest of the translation goes.
+        $own = $config->getOwnValues([FlexTranslateConfig::KEY => $object->getTranslationOverlay()], $lang);
+        $kept = array_filter(array_keys($own), static fn (string $path): bool => $access->isWriteBlocked($path));
+        $base = $object;
+        try {
+            if ($kept === []) {
+                $object->removeTranslation($lang);
+            } else {
+                $translation = $object->getTranslation($lang, true);
+                if ($translation instanceof FlexObject && $translation->isTranslation()) {
+                    $translation->setTranslatedValues(array_fill_keys(array_values(array_diff(array_keys($own), $kept)), null));
+                    $translation->save();
+                    $base = $translation->getTranslationBase();
+                }
+            }
+        } catch (\Exception $e) {
+            throw $this->saveFailure('Failed to remove the translation: ', $e);
+        }
+
+        $status = $base->getTranslationStatus();
+        $this->fireAdminEvent('onAdminAfterSave', ['object' => $base]);
+
+        return ApiResponse::create(
+            ['translations' => $status === [] ? new \stdClass() : $status],
+            200,
+            $this->invalidationHeaders(['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':update:' . $key]),
+        );
+    }
+}

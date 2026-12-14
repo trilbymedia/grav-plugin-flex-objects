@@ -1,0 +1,527 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Grav\Plugin\FlexObjects\Tests\Unit\Api;
+
+use Grav\Common\Config\Config;
+use Grav\Common\Grav;
+use Grav\Common\Language\Language;
+use Grav\Common\User\Interfaces\UserInterface;
+use Grav\Framework\Flex\Flex as CoreFlex;
+use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexObject;
+use Grav\Framework\Flex\Storage\FolderStorage;
+use Grav\Plugin\Api\Exceptions\ApiException;
+use Grav\Plugin\Api\PermissionResolver;
+use Grav\Plugin\FlexObjects\Api\FlexApiController;
+use Grav\Plugin\FlexObjects\Flex;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+/**
+ * Translated content through the real {@see FlexApiController} (Phase 5B): `?lang=` on show, update, list, export and
+ * batch, the translations route, ETags per language, `ignored`, `untranslated=` and FieldAccess under the overlay.
+ *
+ * A site with en, fr and de (fallback on). `books` (folder storage) translates `title`, `summary` and `internal`
+ * (`security@: admin.super`); `price` is shared. `plain` has no translatable field.
+ */
+#[CoversClass(FlexApiController::class)]
+class FlexApiControllerContentLanguageTest extends TestCase
+{
+    private static string $root = '';
+    private static string $relative = '';
+    private static string|false $cwd = false;
+    private static mixed $errorHandler = null;
+    private static mixed $exceptionHandler = null;
+
+    /** @var array<string, FlexDirectory> */
+    private array $directories = [];
+    private bool $super = true;
+    /** @var list<string> */
+    private array $granted = [];
+    private ?FlexApiController $controller = null;
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$cwd = getcwd();
+        chdir(GRAV_ROOT);
+        self::$errorHandler = self::currentErrorHandler();
+        self::$exceptionHandler = self::currentExceptionHandler();
+
+        Grav::resetInstance();
+        $grav = Grav::instance();
+        $grav['config']->init();
+        foreach (array_keys($grav['setup']->getStreams()) as $stream) {
+            @stream_wrapper_unregister($stream);
+        }
+        $grav['streams'];
+        $grav['config']->set('system.cache.enabled', false);
+        $grav['config']->set('flex', []);
+        $grav['config']->set('system.languages.supported', ['en', 'fr', 'de']);
+        $grav['config']->set('system.languages.default_lang', 'en');
+        $grav['config']->set('system.languages.translations_fallback', true);
+        unset($grav['language']);
+        $grav['language'] = static fn ($c) => new Language($c);
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        Grav::resetInstance();
+        if (self::$cwd !== false) {
+            chdir(self::$cwd);
+        }
+        for ($i = 0; $i < 10 && self::currentErrorHandler() !== self::$errorHandler; $i++) {
+            restore_error_handler();
+        }
+        for ($i = 0; $i < 10 && self::currentExceptionHandler() !== self::$exceptionHandler; $i++) {
+            restore_exception_handler();
+        }
+    }
+
+    protected function setUp(): void
+    {
+        self::$relative = 'tmp/flex-lang-' . bin2hex(random_bytes(4));
+        self::$root = GRAV_ROOT . '/' . self::$relative;
+        mkdir(self::$root . '/blueprints', 0775, true);
+        $this->super = true;
+        $this->granted = [];
+        $this->controller = null;
+
+        $rel = self::$relative;
+        $site = [
+            'books' => "  title:\n    type: text\n    translate: true\n    list: true\n    search: true\n"
+                . "  summary:\n    type: textarea\n    translate: true\n"
+                . "  internal:\n    type: text\n    translate: true\n    security@: admin.super\n"
+                . "  price:\n    type: number\n    list: true\n",
+            'plain' => "  title:\n    type: text\n    list: true\n",
+        ];
+        $this->directories = [];
+        foreach ($site as $type => $fields) {
+            $file = self::$root . "/blueprints/{$type}.yaml";
+            file_put_contents($file, "title: " . ucfirst($type) . "\ntype: flex-objects\nexport: true\nform:\n  fields:\n" . preg_replace('/^/m', '  ', $fields));
+            $config = [
+                'enabled' => true,
+                'data' => ['storage' => ['class' => FolderStorage::class, 'options' => ['folder' => "{$rel}/data/{$type}"]]],
+                'admin' => ['permissions' => ["flex.{$type}" => ['type' => 'crudl']]],
+            ];
+            $this->directories[$type] = new FlexDirectory($type, $file, $config);
+        }
+
+        $grav = Grav::instance();
+        $flex = new CoreFlex([], []);
+        foreach ($this->directories as $directory) {
+            $flex->addDirectory($directory);
+        }
+        unset($grav['flex']);
+        $grav['flex'] = static fn () => $flex;
+
+        $this->put('books', 'hobbit', ['title' => 'The Hobbit', 'summary' => 'A hobbit goes there and back again.', 'internal' => 'shelf 9', 'price' => 10]);
+        $this->put('books', 'dune', ['title' => 'Dune', 'summary' => 'Spice.', 'price' => 12]);
+        $this->put('books', 'emma', ['title' => 'Emma', 'price' => 8]);
+        $this->put('plain', 'one', ['title' => 'One']);
+    }
+
+    protected function tearDown(): void
+    {
+        if (self::$root !== '' && is_dir(self::$root)) {
+            exec('chmod -R u+w ' . escapeshellarg(self::$root) . ' && rm -rf ' . escapeshellarg(self::$root));
+        }
+    }
+
+    #[Test]
+    public function the_directory_is_translatable_with_its_fields(): void
+    {
+        $config = $this->directories['books']->getTranslateConfig();
+        self::assertTrue($config->isEnabled());
+        self::assertSame('en', $config->getSource());
+        self::assertSame(['title', 'summary', 'internal'], $config->getFields());
+        self::assertFalse($this->directories['plain']->isTranslatable());
+    }
+
+    #[Test]
+    public function show_in_a_language_resolves_values_and_reports_the_status(): void
+    {
+        $response = $this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr']);
+        $data = $this->json($response)['data'];
+
+        self::assertSame('fr', $response->getHeaderLine('Content-Language'));
+        self::assertSame('The Hobbit', $data['title']);
+        self::assertSame(10, $data['price']);
+        self::assertArrayNotHasKey('_translations', $data);
+        self::assertSame('fr', $data['__meta']['language']);
+        self::assertSame('en', $data['__meta']['source_language']);
+        self::assertSame(['title', 'summary', 'internal'], $data['__meta']['translatable']);
+        self::assertSame(['fr' => 'missing', 'de' => 'missing'], $data['__meta']['translations']);
+
+        $source = $this->call('show', ['type' => 'books', 'key' => 'hobbit']);
+        self::assertSame('en', $source->getHeaderLine('Content-Language'));
+        self::assertSame('en', $this->json($source)['data']['__meta']['language']);
+    }
+
+    #[Test]
+    public function a_bad_language_answers_422_and_a_plain_directory_ignores_lang(): void
+    {
+        self::assertSame(422, $this->statusOf('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'it']));
+        self::assertSame(422, $this->statusOf('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => '../x']));
+        self::assertSame(422, $this->statusOf('index', ['type' => 'books'], ['lang' => 'it']));
+
+        $response = $this->call('show', ['type' => 'plain', 'key' => 'one'], ['lang' => 'it']);
+        $data = $this->json($response)['data'];
+        self::assertSame('One', $data['title']);
+        self::assertSame([], $data['__meta']['translatable']);
+        self::assertSame('', $response->getHeaderLine('Content-Language'));
+    }
+
+    #[Test]
+    public function patch_in_a_language_writes_only_translatable_fields_and_reports_the_rest(): void
+    {
+        $response = $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'price' => 99, 'bogus' => 'x']);
+        $body = $this->json($response);
+
+        self::assertSame(['price', 'bogus'], $body['meta']['ignored']);
+        self::assertSame(['price', 'bogus'], $body['data']['__meta']['ignored']);
+        self::assertSame('Le Hobbit', $body['data']['title']);
+        self::assertSame(10, $body['data']['price']);
+        self::assertSame('partial', $body['data']['__meta']['translations']['fr']);
+        self::assertSame('fr', $response->getHeaderLine('Content-Language'));
+
+        $stored = $this->stored('books', 'hobbit');
+        self::assertSame(['fr' => ['title' => 'Le Hobbit']], $stored['_translations']);
+        self::assertSame('The Hobbit', $stored['title']);
+        self::assertSame(10, $stored['price']);
+        self::assertArrayNotHasKey('bogus', $stored);
+
+        // German falls back to English, the source view is untouched.
+        self::assertSame('The Hobbit', $this->json($this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'de']))['data']['title']);
+        self::assertSame('The Hobbit', $this->json($this->call('show', ['type' => 'books', 'key' => 'hobbit']))['data']['title']);
+    }
+
+    #[Test]
+    public function a_value_equal_to_the_fallback_is_stored_and_an_empty_one_removes_it(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'The Hobbit']);
+        self::assertSame(['fr' => ['title' => 'The Hobbit']], $this->stored('books', 'hobbit')['_translations']);
+
+        // Fields missing from the body keep their translation.
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['summary' => 'Un hobbit.']);
+        self::assertSame(['fr' => ['title' => 'The Hobbit', 'summary' => 'Un hobbit.']], $this->stored('books', 'hobbit')['_translations']);
+
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => '', 'summary' => '']);
+        self::assertArrayNotHasKey('_translations', $this->stored('books', 'hobbit'));
+    }
+
+    #[Test]
+    public function patch_without_lang_behaves_as_before_and_never_takes_the_overlay(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit']);
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], [], ['price' => 11, '_translations' => ['fr' => ['title' => 'Hacked'], 'de' => ['title' => 'X']]]);
+
+        $stored = $this->stored('books', 'hobbit');
+        self::assertSame(11, $stored['price']);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit']], $stored['_translations']);
+
+        // Nor does a create.
+        $response = $this->call('create', ['type' => 'books'], [], ['title' => 'New', '_translations' => ['fr' => ['title' => 'Nouveau']]]);
+        $key = (string) $this->json($response)['data']['key'];
+        self::assertArrayNotHasKey('_translations', $this->stored('books', $key));
+        self::assertSame(422, $this->statusOf('create', ['type' => 'books'], ['lang' => 'fr'], ['title' => 'Nouveau']));
+        self::assertSame(201, $this->statusOf('create', ['type' => 'books'], ['lang' => 'en'], ['title' => 'Newer']));
+    }
+
+    #[Test]
+    public function etags_of_different_languages_never_conflict(): void
+    {
+        $fr = $this->etag($this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr']));
+        $de = $this->etag($this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'de']));
+        $en = $this->etag($this->call('show', ['type' => 'books', 'key' => 'hobbit']));
+        self::assertNotSame($fr, $en);
+
+        // A price change in English, then the French and German translators save with the ETags they loaded.
+        $en2 = $this->etag($this->call('update', ['type' => 'books', 'key' => 'hobbit'], [], ['price' => 15], $en));
+        $fr2 = $this->etag($this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit'], $fr));
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'de'], ['title' => 'Der Hobbit'], $de);
+        // The English editor's ETag survived both translations.
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], [], ['price' => 16], $en2);
+
+        // A stale ETag of the same language still conflicts.
+        self::assertSame(409, $this->statusOf('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit 2'], $fr));
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit 2'], $fr2);
+
+        $stored = $this->stored('books', 'hobbit');
+        self::assertSame(16, $stored['price']);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit 2'], 'de' => ['title' => 'Der Hobbit']], $stored['_translations']);
+    }
+
+    #[Test]
+    public function the_translations_route_removes_one_language(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit']);
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'de'], ['title' => 'Der Hobbit']);
+
+        $data = $this->json($this->call('deleteTranslation', ['type' => 'books', 'key' => 'hobbit', 'lang' => 'fr']))['data'];
+        self::assertSame(['fr' => 'missing', 'de' => 'partial'], $data['translations']);
+        self::assertSame(['de' => ['title' => 'Der Hobbit']], $this->stored('books', 'hobbit')['_translations']);
+
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'books', 'key' => 'hobbit', 'lang' => 'en']));
+        self::assertSame(422, $this->statusOf('deleteTranslation', ['type' => 'plain', 'key' => 'one', 'lang' => 'fr']));
+        self::assertSame(404, $this->statusOf('deleteTranslation', ['type' => 'books', 'key' => 'nope', 'lang' => 'fr']));
+        self::assertNotNull($this->directories['books']->getObject('hobbit'));
+    }
+
+    #[Test]
+    public function the_list_searches_values_in_its_language_and_filters_untranslated(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'summary' => 'Un hobbit.', 'internal' => 'rayon 9']);
+        $this->call('update', ['type' => 'books', 'key' => 'dune'], ['lang' => 'fr'], ['title' => 'Dune (fr)']);
+
+        $rows = $this->json($this->call('index', ['type' => 'books'], ['lang' => 'fr', 'search' => 'Le Hobbit']))['data'];
+        self::assertSame(['hobbit'], array_column($rows, 'key'));
+        self::assertSame('Le Hobbit', $rows[0]['title']);
+        self::assertSame(['fr' => 'complete', 'de' => 'missing'], $rows[0]['__meta']['translations']);
+        self::assertSame('en', $rows[0]['__meta']['source_language']);
+        self::assertArrayNotHasKey('_translations', $rows[0]);
+
+        // The same search in English finds nothing.
+        self::assertSame([], $this->json($this->call('index', ['type' => 'books'], ['search' => 'Le Hobbit']))['data']);
+
+        $keys = array_column($this->json($this->call('index', ['type' => 'books'], ['lang' => 'fr', 'untranslated' => 'fr']))['data'], 'key');
+        sort($keys);
+        self::assertSame(['dune', 'emma'], $keys);
+        $keys = array_column($this->json($this->call('index', ['type' => 'books'], ['untranslated' => 'de']))['data'], 'key');
+        sort($keys);
+        self::assertSame(['dune', 'emma', 'hobbit'], $keys);
+        self::assertSame([], $this->json($this->call('index', ['type' => 'books'], ['untranslated' => 'en']))['data']);
+        self::assertSame(422, $this->statusOf('index', ['type' => 'books'], ['untranslated' => 'it']));
+
+        // A directory that isn't translatable: rows as before, no `__meta`.
+        $rows = $this->json($this->call('index', ['type' => 'plain'], ['lang' => 'fr']))['data'];
+        self::assertArrayNotHasKey('__meta', $rows[0]);
+    }
+
+    #[Test]
+    public function export_writes_values_in_its_language_without_the_overlay(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit']);
+
+        $json = (string) $this->call('export', ['type' => 'books'], ['lang' => 'fr', 'format' => 'json'])->getBody();
+        self::assertStringContainsString('Le Hobbit', $json);
+        self::assertStringNotContainsString('_translations', $json);
+
+        $source = (string) $this->call('export', ['type' => 'books'], ['format' => 'json'])->getBody();
+        self::assertStringNotContainsString('Le Hobbit', $source);
+        self::assertStringNotContainsString('_translations', $source);
+    }
+
+    #[Test]
+    public function batch_in_a_language_updates_translations_only(): void
+    {
+        $data = $this->json($this->call('batch', ['type' => 'books'], ['lang' => 'fr'], ['action' => 'update', 'keys' => ['hobbit', 'dune'], 'data' => ['summary' => 'Résumé', 'price' => 1]]))['data'];
+        self::assertSame(2, $data['ok']);
+        self::assertSame(['price'], $data['ignored']);
+
+        self::assertSame(['fr' => ['summary' => 'Résumé']], $this->stored('books', 'hobbit')['_translations']);
+        self::assertSame(10, $this->stored('books', 'hobbit')['price']);
+        self::assertSame(12, $this->stored('books', 'dune')['price']);
+
+        self::assertSame(400, $this->statusOf('batch', ['type' => 'books'], ['lang' => 'fr'], ['action' => 'update', 'keys' => ['hobbit'], 'data' => ['price' => 1]]));
+
+        // A batch delete with `lang` still deletes the item (in every language).
+        $data = $this->json($this->call('batch', ['type' => 'books'], ['lang' => 'fr'], ['action' => 'delete', 'keys' => ['emma']]))['data'];
+        self::assertSame(1, $data['ok']);
+        self::assertNull($this->directories['books']->getObject('emma'));
+    }
+
+    #[Test]
+    public function a_security_field_is_closed_under_the_overlay_too(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'internal' => 'rayon 9']);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit', 'internal' => 'rayon 9']], $this->stored('books', 'hobbit')['_translations']);
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.update', 'flex.books.create'];
+        $this->controller = null;
+
+        // Read: single (both views), list and export.
+        $fr = $this->json($this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr']))['data'];
+        self::assertArrayNotHasKey('internal', $fr);
+        self::assertSame(['title', 'summary'], $fr['__meta']['translatable']);
+        $en = $this->json($this->call('show', ['type' => 'books', 'key' => 'hobbit']))['data'];
+        self::assertArrayNotHasKey('internal', $en);
+        self::assertArrayNotHasKey('_translations', $en);
+        foreach ($this->json($this->call('index', ['type' => 'books'], ['lang' => 'fr']))['data'] as $row) {
+            self::assertArrayNotHasKey('internal', $row);
+            self::assertStringNotContainsString('rayon', (string) json_encode($row));
+        }
+        $export = (string) $this->call('export', ['type' => 'books'], ['lang' => 'fr', 'format' => 'json'])->getBody();
+        self::assertStringNotContainsString('rayon', $export);
+        self::assertStringNotContainsString('shelf', $export);
+
+        // Write: single and batch leave it alone, and removing the translation keeps it.
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['internal' => 'changed', 'title' => 'Le Hobbit !']);
+        $this->call('batch', ['type' => 'books'], ['lang' => 'fr'], ['action' => 'update', 'keys' => ['hobbit'], 'data' => ['internal' => 'batch', 'summary' => 'S']]);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit !', 'internal' => 'rayon 9', 'summary' => 'S']], $this->stored('books', 'hobbit')['_translations']);
+
+        $this->call('deleteTranslation', ['type' => 'books', 'key' => 'hobbit', 'lang' => 'fr']);
+        self::assertSame(['fr' => ['internal' => 'rayon 9']], $this->stored('books', 'hobbit')['_translations']);
+    }
+
+    #[Test]
+    public function the_metadata_names_the_source_and_the_translatable_fields(): void
+    {
+        $data = $this->json($this->call('metadata', ['type' => 'books']))['data'];
+        self::assertSame(['source' => 'en', 'fields' => ['title', 'summary', 'internal']], $data['translate']);
+
+        $data = $this->json($this->call('metadata', ['type' => 'plain']))['data'];
+        self::assertArrayNotHasKey('translate', $data);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function put(string $type, string $key, array $data): void
+    {
+        $object = $this->directories[$type]->createObject($data, $key);
+        $object->setStorageKey($key);
+        $object->save();
+    }
+
+    /**
+     * The row as the storage holds it.
+     *
+     * @return array<string, mixed>
+     */
+    private function stored(string $type, string $key): array
+    {
+        $row = $this->directories[$type]->getStorage()->readRows([$key => null])[$key] ?? null;
+        self::assertIsArray($row, "{$type}/{$key} is stored");
+        unset($row['__META']);
+
+        return $row;
+    }
+
+    private function controller(): FlexApiController
+    {
+        if ($this->controller !== null) {
+            return $this->controller;
+        }
+
+        $flex = $this->createMock(Flex::class);
+        $flex->method('getDirectory')->willReturnCallback(fn (string $type) => $this->directories[$type] ?? null);
+        $flex->method('getDirectories')->willReturnCallback(fn () => $this->directories);
+        $flex->method('getRelationsTo')->willReturn([]);
+        $flex->method('getInverseRelations')->willReturn([]);
+
+        $grav = Grav::instance();
+        unset($grav['flex_objects']);
+        $grav['flex_objects'] = static fn () => $flex;
+
+        /** @var FlexApiController&MockObject $controller */
+        $controller = $this->getMockBuilder(FlexApiController::class)
+            ->setConstructorArgs([$grav, new Config([])])
+            ->onlyMethods(['isSuperAdmin', 'translateLabel', 'hasPermission', 'resolvePermission', 'getPermissionResolver', 'fireAdminEvent'])
+            ->getMock();
+        $controller->method('isSuperAdmin')->willReturnCallback(fn () => $this->super);
+        $controller->method('hasPermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true)
+            || ($this->super && !in_array($permission, ['admin.super', 'api.super'], true)));
+        $controller->method('resolvePermission')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
+        $controller->method('translateLabel')->willReturnArgument(0);
+        $resolver = $this->createMock(PermissionResolver::class);
+        $resolver->method('resolve')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
+        $resolver->method('resolveExact')->willReturnCallback(fn ($user, string $permission) => in_array($permission, $this->granted, true) ? true : null);
+        $controller->method('getPermissionResolver')->willReturn($resolver);
+
+        return $this->controller = $controller;
+    }
+
+    /**
+     * @param array<string, string> $route
+     * @param array<string, mixed> $query
+     * @param array<string, mixed>|null $body
+     */
+    private function request(array $route = [], array $query = [], ?array $body = null, string $ifMatch = ''): ServerRequestInterface
+    {
+        $user = $this->createMock(UserInterface::class);
+        // `security@: admin.super` on the internal field: only a super admin passes it.
+        $user->method('authorize')->willReturnCallback(fn (string $action) => $this->super);
+        $request = $this->createMock(ServerRequestInterface::class);
+        $request->method('getQueryParams')->willReturn($query);
+        $request->method('getParsedBody')->willReturn($body);
+        $request->method('getHeaderLine')->willReturnCallback(static fn (string $name) => strtolower($name) === 'if-match' ? $ifMatch : '');
+        $request->method('getAttribute')->willReturnCallback(fn (string $name, $default = null) => match ($name) {
+            'route_params' => $route,
+            'api_user' => $user,
+            'json_body' => $body,
+            default => $default,
+        });
+
+        return $request;
+    }
+
+    /**
+     * @param array<string, string> $route
+     * @param array<string, mixed> $query
+     * @param array<string, mixed>|null $body
+     */
+    private function call(string $method, array $route, array $query = [], ?array $body = null, string $ifMatch = ''): ResponseInterface
+    {
+        // Each call is a request of its own: nothing loaded by an earlier one is reused. (Folder storage tells a
+        // cached object from a changed file by its modification time, which saves within one second share.)
+        foreach ($this->directories as $directory) {
+            $directory->clearCache();
+        }
+        $this->controller = null;
+
+        return $this->controller()->{$method}($this->request($route, $query, $body, $ifMatch));
+    }
+
+    /**
+     * @param array<string, string> $route
+     * @param array<string, mixed> $query
+     * @param array<string, mixed>|null $body
+     */
+    private function statusOf(string $method, array $route, array $query = [], ?array $body = null, string $ifMatch = ''): int
+    {
+        try {
+            return $this->call($method, $route, $query, $body, $ifMatch)->getStatusCode();
+        } catch (ApiException $e) {
+            return $e->getStatusCode();
+        }
+    }
+
+    private function etag(ResponseInterface $response): string
+    {
+        return trim($response->getHeaderLine('ETag'), '"');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function json(ResponseInterface $response): array
+    {
+        return (array) json_decode((string) $response->getBody(), true);
+    }
+
+    private static function currentErrorHandler(): mixed
+    {
+        $handler = set_error_handler(static fn (): bool => false);
+        restore_error_handler();
+
+        return $handler;
+    }
+
+    private static function currentExceptionHandler(): mixed
+    {
+        $handler = set_exception_handler(static function (): void {
+        });
+        restore_exception_handler();
+
+        return $handler;
+    }
+}

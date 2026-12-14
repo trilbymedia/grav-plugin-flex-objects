@@ -353,10 +353,15 @@ trait ServesRelations
      */
     private function objectBody(FlexDirectory $directory, FlexObjectInterface $object, ServerRequestInterface $request): array
     {
-        $fields = $this->visibleRelationFields($directory, $this->fieldInfo($directory, $request)['access']);
+        $access = $this->fieldInfo($directory, $request)['access'];
+        $fields = $this->visibleRelationFields($directory, $access);
         $extra = $this->relationData($directory, [$object], $fields, $request, $this->includeNames($request, $fields));
 
-        return array_merge($this->readableObjectData($directory, $object, $request), $extra[(string) $object->getKey()] ?? []);
+        $data = $this->readableObjectData($directory, $object, $request);
+        // The language the object shows and the status of its translations (not in the ETag, see objectEtag()).
+        $data['__meta'] = (is_array($data['__meta'] ?? null) ? $data['__meta'] : []) + $this->translationMeta($directory, $object, $access);
+
+        return array_merge($data, $extra[(string) $object->getKey()] ?? []);
     }
 
     /**
@@ -365,10 +370,21 @@ trait ServesRelations
      * older view then conflicts instead of writing over it), and with the caller's view, while a caller who does not
      * know the key can't use it to guess a value it is not sent. `__label` and `__related` are not in it, so a label
      * changed elsewhere never makes a save fail its If-Match check. Used for both the ETag header and the check.
+     *
+     * A translatable object's source view leaves its translations out, and a language view (`?lang=`) is hashed over
+     * that language's own values only ({@see translationEtag()}), so editors of different languages never conflict.
      */
     private function objectEtag(FlexDirectory $directory, FlexObjectInterface $object, ServerRequestInterface $request): string
     {
+        if ($object instanceof \Grav\Framework\Flex\FlexObject && method_exists($object, 'isTranslation') && $object->isTranslation()) {
+            return $this->translationEtag($directory, $object);
+        }
+
         $data = $object->jsonSerialize();
+        // The source view: its translations are not part of it, so saving one never conflicts with an edit here.
+        if (is_array($data)) {
+            unset($data[FieldAccess::OVERLAY]);
+        }
         $view = $this->generateEtag($this->readableObjectData($directory, $object, $request));
         $json = json_encode([$directory->getFlexType(), (string) $object->getKey(), is_array($data) ? $data : [], $view], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
 
