@@ -183,6 +183,32 @@ class TranslatedValuesTest extends StorageTestCase
     }
 
     #[Test]
+    public function the_translation_settings_and_language_come_from_the_options_core_passes(): void
+    {
+        $lang = 'fr';
+        $storage = $this->storage('database', self::OPTIONS + [
+            'translate_config' => static fn (): FlexTranslateConfig => self::languages(),
+            'content_language' => static function () use (&$lang): string {
+                return $lang;
+            },
+        ], 'nobody');
+        self::assertInstanceOf(DatabaseStorage::class, $storage);
+
+        self::assertTrue($storage->getTranslateConfig()->isEnabled(), 'no directory of this type is registered: the option is used');
+        self::assertSame(['title'], $storage->getTranslatedQueryFields());
+        self::assertSame('fr', $storage->getQueryLanguage());
+        $lang = 'de';
+        self::assertSame('de', $storage->getQueryLanguage(), 'the language is read when a query needs it');
+        $lang = 'en';
+        self::assertSame('', $storage->getQueryLanguage(), 'the source language reads the base rows');
+
+        $storage->setQueryLanguage('fr');
+        self::assertSame('fr', $storage->getQueryLanguage(), 'an explicit language still wins');
+        $storage->setTranslateConfig(FlexTranslateConfig::disabled());
+        self::assertFalse($storage->getTranslateConfig()->isEnabled(), 'so do explicit settings');
+    }
+
+    #[Test]
     public function a_storage_without_a_registered_directory_is_not_translatable(): void
     {
         $storage = $this->storage('database', self::OPTIONS, 'nobody');
