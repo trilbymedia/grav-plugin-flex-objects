@@ -557,4 +557,29 @@ class FieldAccessTest extends TestCase
         self::assertFalse(FieldAccess::isForbiddenName('title'));
         self::assertContains('hashed_password', FieldAccess::forbiddenNames());
     }
+
+    #[Test]
+    public function the_translation_overlay_is_never_returned_and_its_paths_follow_their_field(): void
+    {
+        $access = $this->access();
+
+        self::assertTrue($access->isBlocked('_translations'));
+        self::assertTrue($access->isBlocked('_translations.fr.internal'));
+        self::assertTrue($access->isBlocked('_translations.fr.pin'));
+        self::assertTrue($access->isBlocked('_translations.de.cost_center'));
+        self::assertTrue($access->isBlocked('_translations.fr.connections.0.api_key'));
+        self::assertFalse($access->isBlocked('_translations.fr.title'));
+        self::assertFalse($access->isBlocked('_translations.fr'));
+
+        self::assertTrue($access->isWriteBlocked('_translations.fr.internal'));
+        self::assertTrue($access->isWriteBlocked('_translations.fr.billing.card'));
+        self::assertFalse($access->isWriteBlocked('_translations.fr.title'));
+        self::assertFalse($access->isWriteBlocked('_translations.fr'));
+
+        $row = $access->stripRow(['title' => 'Hello', '_translations' => ['fr' => ['title' => 'Bonjour', 'internal' => 'x']]]);
+        self::assertSame(['title' => 'Hello'], $row);
+
+        // A field that happens to be called like a part of the overlay is not mistaken for it.
+        self::assertFalse($access->isBlocked('title'));
+    }
 }
