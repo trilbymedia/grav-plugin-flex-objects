@@ -48,7 +48,7 @@ use function strlen;
  *
  * Translated content (fields with `translate: true` on a site with more than one language): a translatable query field has its source values in rows with `lang = ''`, like every shared field, and one more set of rows per other site language holding the value after fallback; each object also gets the {@see QueryValues::COMPLETE_FIELD} list of the languages its translation is complete in. A query reads the rows of the language the directory loads its objects in ({@see getQueryLanguage()}), so after `$directory->setContentLanguage('fr')` a filter, search or sort on a translatable field compares French values, and everything else compares what it always did.
  *
- * Core gives a storage only its options, so the translation settings and the language come from the directory of the same type in Grav's `flex` service ({@see FlexDirectory::getTranslateConfig()} and {@see FlexDirectory::getContentLanguage()}), read when first needed. {@see setTranslateConfig()} and {@see setQueryLanguage()} set them instead, for a storage used outside a registered directory.
+ * Core gives a storage only its options, so the translation settings and the language come from the directory that created the storage (found once, in the constructor, as the `FlexDirectory::createStorage()` call that is running), else from the directory of the same type in Grav's `flex` service ({@see FlexDirectory::getTranslateConfig()} and {@see FlexDirectory::getContentLanguage()}), read when first needed. {@see setTranslateConfig()} and {@see setQueryLanguage()} set them instead, for a storage used outside a directory.
  */
 class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryableStorageInterface
 {
@@ -80,6 +80,8 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     private int $queryCalls = 0;
     private int $existingKeysCalls = 0;
     private ?FlexTranslateConfig $translateConfig = null;
+    /** @var \WeakReference<FlexDirectory>|null The directory that created this storage. */
+    private ?\WeakReference $owner = null;
     /** Set with {@see setQueryLanguage()}; null follows the directory. */
     private ?string $queryLanguage = null;
 
@@ -119,6 +121,14 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
 
         $db = $options['db'] ?? null;
         $this->db = $db instanceof FlexDb ? $db : null;
+
+        // The directory creating this storage, if that is what is running: its translation settings and content language are this storage's.
+        foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT, 3) as $frame) {
+            if (($frame['function'] ?? '') === 'createStorage' && ($frame['object'] ?? null) instanceof FlexDirectory) {
+                $this->owner = \WeakReference::create($frame['object']);
+                break;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ meta
@@ -308,10 +318,15 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     }
 
     /**
-     * The directory of this type in Grav's `flex` service, if there is one.
+     * The directory that created this storage, else the directory of this type in Grav's `flex` service, if there is one.
      */
     private function directory(): ?FlexDirectory
     {
+        $owner = $this->owner?->get();
+        if ($owner instanceof FlexDirectory) {
+            return $owner;
+        }
+
         try {
             $grav = Grav::instance();
             $flex = isset($grav['flex']) ? $grav['flex'] : null;

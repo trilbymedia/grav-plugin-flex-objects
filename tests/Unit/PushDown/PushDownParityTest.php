@@ -41,21 +41,30 @@ class PushDownParityTest extends PushDownTestCase
 
 YAML;
 
-    private const LIST_FIELDS = ['title' => ['link' => 'edit'], 'code' => null, 'price' => null, 'published' => null, 'date' => null, 'tags' => null, 'status' => null, 'author' => null];
+    protected const LIST_FIELDS = ['title' => ['link' => 'edit'], 'code' => null, 'price' => null, 'published' => null, 'date' => null, 'tags' => null, 'status' => null, 'author' => null];
 
     /** Keys where natural and byte order disagree, generated keys, and plain ones. */
-    private static array $keys = [];
+    protected static array $keys = [];
 
     public static function setUpBeforeClass(): void
     {
         self::bootSite();
+        self::buildItems(self::FIELDS, self::rows());
+    }
 
+    /**
+     * The `items` pair with these fields and rows, and the other views over the same rows.
+     *
+     * @param array<string, array<string, mixed>> $rows
+     */
+    protected static function buildItems(string $fields, array $rows): void
+    {
         $config = [
             'admin' => ['list' => ['fields' => self::LIST_FIELDS], 'permissions' => []],
             'data' => ['search' => ['fields' => ['title', 'notes', 'code']]],
         ];
-        self::addPair('items', self::FIELDS, $config);
-        self::seed('items', self::rows());
+        self::addPair('items', $fields, $config);
+        self::seed('items', $rows);
         self::spreadTimestamps('items_d');
 
         // Other configs over the same rows: search options, default orders, the key as a search field.
@@ -72,7 +81,7 @@ YAML;
             'bytime' => ['admin' => ['list' => ['options' => ['order' => ['by' => 'storage_timestamp', 'dir' => 'desc']]]]],
         ];
         foreach ($views as $name => $extra) {
-            self::addView($name, 'items', self::FIELDS, array_replace_recursive($config, $extra));
+            self::addView($name, 'items', $fields, array_replace_recursive($config, $extra));
         }
     }
 
@@ -84,7 +93,7 @@ YAML;
     /**
      * @return array<string, array<string, mixed>>
      */
-    private static function rows(): array
+    protected static function rows(): array
     {
         mt_srand(20261210);
         $pick = static fn (array $list) => $list[mt_rand(0, count($list) - 1)];

@@ -6,6 +6,7 @@ namespace Grav\Plugin\FlexObjects\Tests\Unit\PushDown;
 
 use Grav\Common\Config\Config;
 use Grav\Common\Grav;
+use Grav\Common\Language\Language;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexStorageQuery;
@@ -104,6 +105,25 @@ abstract class PushDownTestCase extends TestCase
         $grav['flex_db'] = static fn () => $db;
 
         self::$directories = [];
+    }
+
+    /**
+     * Give the site these languages (the first is the default), with fallback, as `system.languages` would. Call before adding directories: a directory reads the languages once.
+     *
+     * @param list<string> $languages
+     */
+    protected static function useLanguages(array $languages): void
+    {
+        $grav = Grav::instance();
+        $config = $grav['config'];
+        $config->set('system.languages.supported', $languages);
+        $config->set('system.languages.default_lang', $languages[0] ?? null);
+        $config->set('system.languages.translations_fallback', true);
+
+        $language = $grav['language'];
+        $language->setLanguages($languages);
+        (new \ReflectionProperty(Language::class, 'active'))->setValue($language, false);
+        $language->resetFallbackPageExtensions();
     }
 
     protected static function shutdownSite(): void
