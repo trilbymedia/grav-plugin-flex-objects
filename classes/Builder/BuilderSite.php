@@ -193,6 +193,21 @@ class BuilderSite
         return $list;
     }
 
+    /**
+     * The site's default language: the source language the builder writes when the first field becomes
+     * translatable. `en` on a site without languages.
+     */
+    public function defaultLanguage(): string
+    {
+        try {
+            $default = $this->grav['language']->getDefault();
+        } catch (Throwable) {
+            $default = null;
+        }
+
+        return is_string($default) && $default !== '' ? $default : 'en';
+    }
+
     public function doctor(): Doctor
     {
         return new Doctor($this->grav);

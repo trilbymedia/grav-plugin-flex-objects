@@ -403,6 +403,85 @@ YAML;
     }
 
     #[Test]
+    public function the_first_translatable_field_writes_the_source_language(): void
+    {
+        $this->books();
+        $data = $this->builder->load('books');
+        self::assertNull($data['model']['translate']);
+        $model = $data['model'];
+        $model['fields'][0]['translate'] = true;
+
+        $saved = $this->builder->save('books', self::json($model), $data['hash']);
+
+        $blueprint = Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'));
+        self::assertSame(['source' => 'en'], $blueprint['translate'], 'the site default language (en without languages)');
+        self::assertTrue($blueprint['form']['fields']['title']['translate']);
+        self::assertSame(['source' => 'en'], $saved['model']['translate']);
+
+        // A source the client chose is kept.
+        $model = $saved['model'];
+        $model['translate'] = ['source' => 'de'];
+        $saved = $this->builder->save('books', self::json($model), $saved['hash']);
+        self::assertSame(['source' => 'de'], Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'))['translate']);
+
+        // A client that knows nothing about translations (no `translate` keys) keeps what the file has.
+        $model = $saved['model'];
+        unset($model['translate']);
+        foreach ($model['fields'] as $i => $field) {
+            unset($model['fields'][$i]['translate']);
+        }
+        $model['title'] = 'Library';
+        $this->builder->save('books', self::json($model), $saved['hash']);
+        $blueprint = Yaml::parse((string) file_get_contents($this->folder . '/books.yaml'));
+        self::assertSame('Library', $blueprint['title']);
+        self::assertSame(['source' => 'de'], $blueprint['translate']);
+        self::assertTrue($blueprint['form']['fields']['title']['translate']);
+    }
+
+    #[Test]
+    public function translation_rules_block_the_save_once_per_field(): void
+    {
+        $this->books();
+        $data = $this->builder->load('books');
+
+        // Translatable and indexed: the model check names the field, the doctor's same finding isn't repeated.
+        $model = $data['model'];
+        $model['fields'][0]['translate'] = true;
+        $model['fields'][0]['index'] = true;
+        $e = $this->refusal(fn () => $this->builder->save('books', self::json($model), $data['hash']));
+        self::assertSame(422, $e->getStatus());
+        $translate = array_values(array_filter($e->getExtra()['doctor'], static fn (array $i): bool => ($i['code'] ?? null) === 'translate'));
+        self::assertCount(1, $translate);
+        self::assertSame('title', $translate[0]['field']);
+
+        // A relation the file marks translatable (a setting the builder doesn't edit on relations): the doctor refuses it.
+        $this->blueprint('reviews', "title: Reviews
+form:
+  fields:
+    title: { type: text }
+    author: { type: relation, to: authors, translate: true }
+");
+        $preview = $this->builder->preview('reviews', self::json($this->builder->load('reviews')['model']), false);
+        $translate = array_values(array_filter($preview['doctor'], static fn (array $i): bool => ($i['code'] ?? null) === 'translate'));
+        self::assertSame(['author'], array_column($translate, 'field'));
+        self::assertSame('error', $translate[0]['level']);
+        self::assertStringContainsString('relation fields hold the same value in every language', $translate[0]['message']);
+    }
+
+    #[Test]
+    public function the_palette_lists_translate_for_the_types_that_allow_it(): void
+    {
+        $types = array_column($this->builder->palette()['types'], 'props', 'type');
+
+        self::assertContains('translate', $types['text']);
+        self::assertContains('translate', $types['select']);
+        self::assertNotContains('translate', $types['number']);
+        self::assertNotContains('translate', $types['relation']);
+        self::assertContains('_translations', $this->builder->palette()['reserved_names']);
+        self::assertNull($this->builder->palette()['defaults']['translate']);
+    }
+
+    #[Test]
     public function backups_keep_the_newest_twenty(): void
     {
         $this->books();

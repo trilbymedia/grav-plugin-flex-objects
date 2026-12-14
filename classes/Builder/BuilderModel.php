@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Grav\Plugin\FlexObjects\Builder;
 
+use Grav\Plugin\FlexObjects\Api\FieldAccess;
 use function array_key_exists;
 use function in_array;
 use function is_array;
@@ -37,7 +38,7 @@ final class BuilderModel
     public const NAME_PATTERN = '/^[a-z_][a-z0-9_]{0,63}$/D';
 
     /** Names every Flex object already uses. */
-    public const RESERVED_NAMES = ['key', 'storage_key', 'storage_timestamp', 'flex_key', 'created_timestamp', 'updated_timestamp', '__meta'];
+    public const RESERVED_NAMES = ['key', 'storage_key', 'storage_timestamp', 'flex_key', 'created_timestamp', 'updated_timestamp', '__meta', '_translations'];
 
     /** Directories with their own index, storage and Admin2 screens. */
     public const BUILTIN_TYPES = ['user-accounts', 'user-groups', 'pages'];
@@ -49,25 +50,32 @@ final class BuilderModel
 
     public const STORAGES = ['files', 'database'];
 
+    /** A language code as Grav's `system.languages.supported` lists them (`en`, `fr`, `pt-br`, `zh_CN`). */
+    public const LANGUAGE_PATTERN = '/^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})?$/D';
+
     /** Trash retention when `trash: true`. */
     public const TRASH_DAYS = 30;
 
-    /** Field types the builder edits, with the settings it edits for each. */
+    /**
+     * Field types the builder edits, with the settings it edits for each. `translate` (one value per language, Grav
+     * 2.2.46) is offered on the text-like and choice types only: never on numbers, toggles, colors, relations or
+     * files, whose values are the same in every language.
+     */
     public const PALETTE = [
-        'text' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index'],
-        'textarea' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search'],
-        'markdown' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search'],
-        'email' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index'],
-        'url' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index'],
-        'tel' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index'],
+        'text' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index', 'translate'],
+        'textarea' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'translate'],
+        'markdown' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'translate'],
+        'email' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index', 'translate'],
+        'url' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index', 'translate'],
+        'tel' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index', 'translate'],
         'number' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'filter', 'index'],
         'toggle' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index'],
-        'select' => ['label', 'required', 'default', 'help', 'options', 'list', 'search', 'filter', 'index'],
-        'radio' => ['label', 'required', 'default', 'help', 'options', 'list', 'search', 'filter', 'index'],
-        'date' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index'],
-        'datetime' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index'],
+        'select' => ['label', 'required', 'default', 'help', 'options', 'list', 'search', 'filter', 'index', 'translate'],
+        'radio' => ['label', 'required', 'default', 'help', 'options', 'list', 'search', 'filter', 'index', 'translate'],
+        'date' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index', 'translate'],
+        'datetime' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index', 'translate'],
         'color' => ['label', 'required', 'default', 'help', 'list', 'filter', 'index'],
-        'selectize' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index'],
+        'selectize' => ['label', 'required', 'default', 'placeholder', 'help', 'list', 'search', 'filter', 'index', 'translate'],
         'relation' => ['label', 'required', 'help', 'relation', 'list', 'search', 'filter'],
         'file' => ['label', 'required', 'help', 'list'],
     ];
@@ -76,10 +84,10 @@ final class BuilderModel
     public const MEDIA_TYPES = ['file'];
 
     /** Top-level keys in the order they are written; `form` always comes last. */
-    private const TOP_KEYS = ['title', 'description', 'icon', 'label', 'storage', 'export', 'trash'];
+    private const TOP_KEYS = ['title', 'description', 'icon', 'label', 'storage', 'export', 'trash', 'translate'];
 
     /** Field keys in the order they are written. */
-    private const FIELD_KEYS = ['type', 'label', 'validate', 'default', 'placeholder', 'help', 'options', 'to', 'multiple', 'on_delete', 'inverse', 'list', 'search', 'filter', 'index'];
+    private const FIELD_KEYS = ['type', 'label', 'validate', 'default', 'placeholder', 'help', 'options', 'to', 'multiple', 'on_delete', 'inverse', 'list', 'search', 'filter', 'index', 'translate'];
 
     /** Field keys owned by the relation settings. */
     private const RELATION_KEYS = ['to', 'multiple', 'on_delete', 'inverse'];
@@ -212,6 +220,7 @@ final class BuilderModel
             'export' => false,
             'trash' => ['enabled' => false, 'days' => self::TRASH_DAYS],
             'storage' => 'files',
+            'translate' => null,
             'fields' => [],
             'extra' => [],
         ];
@@ -241,6 +250,15 @@ final class BuilderModel
             } elseif ($storage !== null) {
                 $model['storage'] = null;
                 $extra['storage'] = $storage;
+            }
+        }
+
+        if (array_key_exists('translate', $blueprint)) {
+            $translate = self::readTranslate($blueprint['translate']);
+            if ($translate === false) {
+                $extra['translate'] = $blueprint['translate'];
+            } else {
+                $model['translate'] = $translate;
             }
         }
 
@@ -281,6 +299,28 @@ final class BuilderModel
         $extra[$key] = $value;
 
         return null;
+    }
+
+    /**
+     * The top-level `translate` block: `{source}` (the language the base data is written in), null when there is
+     * none, false when the builder can't represent it (other keys, a source that isn't a language code).
+     *
+     * @return array{source: ?string}|false|null
+     */
+    private static function readTranslate(mixed $translate): array|false|null
+    {
+        if ($translate === null) {
+            return null;
+        }
+        if (!is_array($translate) || array_diff(array_keys($translate), ['source']) !== []) {
+            return false;
+        }
+        $source = $translate['source'] ?? null;
+        if ($source !== null && (!is_string($source) || !preg_match(self::LANGUAGE_PATTERN, $source))) {
+            return false;
+        }
+
+        return ['source' => $source];
     }
 
     /**
@@ -409,7 +449,7 @@ final class BuilderModel
             }
         }
 
-        foreach (['search' => false, 'filter' => true, 'index' => false] as $key => $default) {
+        foreach (['search' => false, 'filter' => true, 'index' => false, 'translate' => false] as $key => $default) {
             if (!in_array($key, $props, true)) {
                 continue;
             }
@@ -474,6 +514,7 @@ final class BuilderModel
             'search' => false,
             'filter' => true,
             'index' => false,
+            'translate' => false,
             'relation' => null,
             'locked' => false,
             'extra' => [],
@@ -513,9 +554,22 @@ final class BuilderModel
             'export' => array_key_exists('export', $input) && $input['export'] === null ? null : !empty($input['export']),
             'trash' => ['enabled' => false, 'days' => self::TRASH_DAYS],
             'storage' => array_key_exists('storage', $input) && $input['storage'] === null ? null : (is_string($input['storage'] ?? null) ? $input['storage'] : 'files'),
+            'translate' => null,
             'fields' => [],
             'extra' => [],
         ];
+
+        $translate = $input['translate'] ?? null;
+        if (is_array($translate)) {
+            $source = is_scalar($translate['source'] ?? null) ? trim((string) $translate['source']) : '';
+            if ($source !== '' && !preg_match(self::LANGUAGE_PATTERN, $source)) {
+                $errors[] = ['code' => 'translate', 'message' => "`{$source}` is not a language code such as `en` or `pt-br`."];
+                $source = '';
+            }
+            $model['translate'] = ['source' => $source !== '' ? $source : null];
+        } elseif ($translate !== null) {
+            $errors[] = ['code' => 'translate', 'message' => 'The source language must be sent as `{ source }`.'];
+        }
 
         $trash = $input['trash'] ?? null;
         if (array_key_exists('trash', $input) && $trash === null) {
@@ -587,6 +641,8 @@ final class BuilderModel
                 $field[$key] = $input[$key] === null ? null : (bool) $input[$key];
             }
         }
+        // A client from before translatable fields sends no `translate`: null keeps what the file has (see BlueprintBuilder).
+        $field['translate'] = array_key_exists('translate', $input) && $input['translate'] !== null ? (bool) $input['translate'] : null;
 
         if (array_key_exists('default', $input)) {
             $default = $input['default'];
@@ -788,6 +844,15 @@ final class BuilderModel
                 }
             }
 
+            if (in_array('translate', self::props($fieldType, $media) ?? [], true) && $field['translate'] === true) {
+                if ($field['index'] === true) {
+                    $errors[] = ['code' => 'translate', 'message' => "`{$name}` can't be translatable and indexed: the index keeps one value per object. Switch one of them off.", 'field' => $name];
+                }
+                if (FieldAccess::isForbiddenName($name)) {
+                    $errors[] = ['code' => 'translate', 'message' => "`{$name}` can't be translatable: fields with that name are never read or written through the API.", 'field' => $name];
+                }
+            }
+
             $errors = array_merge($errors, self::checkExtra($field['extra'], false, $name));
             // A field keeps what the same field had in the file; a duplicated field what the field it copies had.
             $sources = isset($keptFields[$name]) && is_array($keptFields[$name]) ? [$keptFields[$name]] : [];
@@ -924,6 +989,10 @@ final class BuilderModel
             $trash = $model['trash'];
             $own['trash'] = !$trash['enabled'] ? null : ((int) $trash['days'] === self::TRASH_DAYS ? true : ['days' => (int) $trash['days']]);
         }
+        if (is_array($model['translate'] ?? null)) {
+            $source = $model['translate']['source'] ?? null;
+            $own['translate'] = is_string($source) && $source !== '' ? ['source' => $source] : null;
+        }
 
         $out = self::ordered(self::TOP_KEYS, $own, $extra, ['form']);
 
@@ -1007,8 +1076,8 @@ final class BuilderModel
                 default => null,
             };
         }
-        foreach (['search' => false, 'filter' => true, 'index' => false] as $key => $default) {
-            if (in_array($key, $props, true) && $field[$key] !== null) {
+        foreach (['search' => false, 'filter' => true, 'index' => false, 'translate' => false] as $key => $default) {
+            if (in_array($key, $props, true) && ($field[$key] ?? null) !== null) {
                 $own[$key] = $field[$key] !== $default ? $field[$key] : null;
             }
         }
