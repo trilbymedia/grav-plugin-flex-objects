@@ -252,6 +252,25 @@ class FlexApiControllerContentLanguageTest extends TestCase
     }
 
     #[Test]
+    public function a_dotted_path_into_the_overlay_or_the_storage_fields_is_never_taken(): void
+    {
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'internal' => 'rayon 9']);
+
+        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], [], ['price' => 11, '_translations.fr' => null, '_translations.de.title' => 'X']);
+        $stored = $this->stored('books', 'hobbit');
+        self::assertSame(11, $stored['price']);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit', 'internal' => 'rayon 9']], $stored['_translations']);
+
+        // A directory that isn't translatable never gets an overlay from a request either.
+        $this->call('update', ['type' => 'plain', 'key' => 'one'], [], ['title' => 'Uno', '_translations.fr.title' => 'Un', 'storage_key.x' => 'y', '__meta.x' => 'y']);
+        $stored = $this->stored('plain', 'one');
+        self::assertSame('Uno', $stored['title']);
+        self::assertArrayNotHasKey('_translations', $stored);
+        self::assertArrayNotHasKey('storage_key', $stored);
+        self::assertArrayNotHasKey('__meta', $stored);
+    }
+
+    #[Test]
     public function etags_of_different_languages_never_conflict(): void
     {
         $fr = $this->etag($this->call('show', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr']));

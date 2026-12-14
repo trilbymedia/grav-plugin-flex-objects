@@ -1591,7 +1591,14 @@ class FlexApiController extends AbstractApiController
     private function withoutStorageFields(array $data): array
     {
         // The translation overlay is the server's to write: a client sends one language at a time with `?lang=`.
-        unset($data['__META'], $data['__meta'], $data['storage_key'], $data['storage_timestamp'], $data[FieldAccess::OVERLAY]);
+        // A dotted name is a path into its first part (core's update() sets it as a nested property), so
+        // `_translations.fr` or `storage_key.x` goes too.
+        $reserved = ['__META', '__meta', 'storage_key', 'storage_timestamp', FieldAccess::OVERLAY];
+        foreach (array_keys($data) as $name) {
+            if (in_array(explode('.', (string) $name, 2)[0], $reserved, true)) {
+                unset($data[$name]);
+            }
+        }
 
         return $data;
     }

@@ -23,8 +23,9 @@ use function is_string;
  *     or an `array: true` field) matches any one part or none, so `connections.*.api_key` blocks
  *     `connections.0.api_key` and `connections.api_key`. Blocked paths are never filtered, sorted, picked or
  *     returned, and every array that is returned is stripped with the same matcher, one stored key per part.
- *  3. The translation overlay (`_translations`, see core's `FlexTranslateConfig`) is never returned as it is stored,
- *     and a path inside it, `_translations.<lang>.<path>`, gets every decision `<path>` gets, for reading and writing.
+ *  3. The translation overlay (`_translations`, see core's `FlexTranslateConfig`) is never returned as it is stored
+ *     nor written as a whole (or one language as a whole), and a path inside it, `_translations.<lang>.<path>`, gets
+ *     every decision `<path>` gets, for reading and writing.
  *
  * `validate.ignore` (from `flex-ignore@`, `scope@` and the like) is about saving, not reading, so it blocks nothing.
  * The paths are named the way core's BlueprintSchema names them, plus the names Admin2 stores inside list entries.
@@ -648,7 +649,8 @@ final class FieldAccess
         }
         $parts = self::fieldParts(array_map('strtolower', $parts));
         if ($parts === []) {
-            return false;
+            // The overlay, or a language's whole overlay: the server writes it, one field at a time, never a client.
+            return true;
         }
         foreach ($this->writeBlocked as $pattern) {
             if (self::covers(explode('.', strtolower($pattern)), $parts)) {

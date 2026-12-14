@@ -574,7 +574,9 @@ class FieldAccessTest extends TestCase
         self::assertTrue($access->isWriteBlocked('_translations.fr.internal'));
         self::assertTrue($access->isWriteBlocked('_translations.fr.billing.card'));
         self::assertFalse($access->isWriteBlocked('_translations.fr.title'));
-        self::assertFalse($access->isWriteBlocked('_translations.fr'));
+        self::assertTrue($access->isWriteBlocked('_translations.fr'), 'a language is never written as a whole');
+        self::assertTrue($access->isWriteBlocked('_translations'));
+        self::assertSame(['title' => 'x'], $access->writable(['title' => 'x', '_translations.fr' => null, '_translations' => ['fr' => []]]));
 
         $row = $access->stripRow(['title' => 'Hello', '_translations' => ['fr' => ['title' => 'Bonjour', 'internal' => 'x']]]);
         self::assertSame(['title' => 'Hello'], $row);
