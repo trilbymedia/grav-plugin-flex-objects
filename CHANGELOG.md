@@ -1,3 +1,10 @@
+# v2.0.1
+## 12/14/2026
+
+1. [](#new)
+    * Collection labels can be translated in Admin2's Translations section: each collection is listed under Flex Objects with its title, description, field labels, help, placeholders, option labels and list column labels. A translation saved there shows in the Admin2 sidebar, list, filters, editor and relation panels for that admin language, and the translated title shows on the frontend. Blueprints don't change, and labels written as language keys work as before. Needs Grav 2.2.46 and API 1.1.41
+    * The doctor notes option values that can't get a label key of their own, and two collection types that share one (`a-b` and `a_b`)
+
 # v2.0.0
 ## 12/10/2026
 
