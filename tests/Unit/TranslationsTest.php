@@ -291,6 +291,74 @@ YAML;
         unset($grav['flex_objects']);
     }
 
+    #[Test]
+    public function an_alternate_link_uses_the_page_route_its_language_shows(): void
+    {
+        // The page has an English file (/books) and a French one with a slug of its own (/livres), and no German one:
+        // in German Grav shows the page from its fallback language's file, so the German link uses /books, also when
+        // the page is rendered in French.
+        $page = new class {
+            /** @return array<string, string> */
+            public function translatedLanguages(): array
+            {
+                return ['en' => '/books', 'fr' => '/livres'];
+            }
+
+            public function route(): string
+            {
+                return '/livres';
+            }
+        };
+        $object = new class {
+            /** @return array<string, string> */
+            public function getTranslationStatus(): array
+            {
+                return ['fr' => 'complete', 'de' => 'complete'];
+            }
+        };
+        $config = FlexTranslateConfig::create(['title'], 'en', ['en', 'fr', 'de']);
+        $directory = new class ($config) {
+            public function __construct(private FlexTranslateConfig $config)
+            {
+            }
+
+            public function isTranslatable(): bool
+            {
+                return true;
+            }
+
+            public function getTranslateConfig(): FlexTranslateConfig
+            {
+                return $this->config;
+            }
+        };
+        $pages = new class {
+            public function baseUrl(string $lang, bool $absolute): string
+            {
+                return 'https://example.test' . ($lang === 'en' ? '' : '/' . $lang);
+            }
+        };
+        $flex = new PluginFlex(new CoreFlex([], []), []);
+
+        $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(dirname(__DIR__, 2) . '/templates'));
+        $twig->render('flex-objects/views/alternate-links.html.twig', [
+            'flex' => $flex,
+            'directory' => $directory,
+            'object' => $object,
+            'id' => 'hobbit',
+            'page' => $page,
+            'grav' => ['pages' => $pages, 'language' => Grav::instance()['language']],
+            'config' => ['system' => ['param_sep' => ':']],
+        ]);
+
+        self::assertSame([
+            'en' => 'https://example.test/books/id:hobbit',
+            'fr' => 'https://example.test/fr/livres/id:hobbit',
+            'de' => 'https://example.test/de/books/id:hobbit',
+            'x-default' => 'https://example.test/books/id:hobbit',
+        ], $flex->getAlternateLinks());
+    }
+
     /**
      * @param array<string, mixed> $blueprint
      * @param array<string, mixed>|null $site
