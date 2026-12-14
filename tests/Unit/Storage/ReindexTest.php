@@ -88,8 +88,8 @@ class ReindexTest extends StorageTestCase
         $db = $this->flexDb();
         $values = $db->connection()->fetchAll("SELECT * FROM {$db->table('values')} WHERE type = ? ORDER BY obj_key, field, lang, pos", ['things']);
         foreach ($values as $i => $row) {
-            // The keys `d` and `e` read as times (military time zones, so "now"): their number form is the second the row was written.
-            if ($row['field'] === 'key' && in_array($row['obj_key'], ['d', 'e'], true)) {
+            // Every key `a` to `e` reads as a time (a military time zone, so "now"): its number form is the second the row was written, which differs between two writes that cross a second.
+            if ($row['field'] === 'key' && in_array($row['obj_key'], ['a', 'b', 'c', 'd', 'e'], true)) {
                 $values[$i]['val_n'] = null;
             }
         }
