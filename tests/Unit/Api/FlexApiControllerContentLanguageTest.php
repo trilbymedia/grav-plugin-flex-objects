@@ -666,6 +666,23 @@ class FlexApiControllerContentLanguageTest extends TestCase
         self::assertSame([], $this->events);
     }
 
+    #[Test]
+    public function a_translatable_field_the_blueprint_filter_drops_is_never_stored_as_its_fallback(): void
+    {
+        $this->put('cards', 'hobbit', ['title' => 'The Hobbit', 'tagline' => 'Classic v1', 'motto' => 'There and back']);
+
+        $response = $this->call('update', ['type' => 'cards', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'tagline' => 'Attempted', 'motto' => 'Tried']);
+        self::assertSame(200, $response->getStatusCode());
+        $row = $this->stored('cards', 'hobbit');
+        self::assertSame(['fr' => ['title' => 'Le Hobbit']], $row['_translations']);
+        self::assertSame('Classic v1', $row['tagline']);
+        self::assertSame('There and back', $row['motto']);
+
+        // The same through a batch.
+        $this->call('batch', ['type' => 'cards'], ['lang' => 'de'], ['action' => 'update', 'keys' => ['hobbit'], 'data' => ['title' => 'Der Hobbit', 'tagline' => 'Versucht']]);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit'], 'de' => ['title' => 'Der Hobbit']], $this->stored('cards', 'hobbit')['_translations']);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /**

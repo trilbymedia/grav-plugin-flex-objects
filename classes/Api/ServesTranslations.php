@@ -272,11 +272,15 @@ trait ServesTranslations
         }
 
         // A path the caller may not write is in $write only as the value the merge kept for it, which in a translation
-        // is the resolved one (often the fallback): it is never stored as the language's own value.
+        // is the resolved one (often the fallback): it is never stored as the language's own value. Neither is a path
+        // the blueprint's filter dropped from the update (`disabled`, `validate.ignore`, as `flex-ignore@`, `scope@`
+        // and `authorize-*@` set them): the object kept its resolved value there too. The update's own filter decides
+        // that, run again on the same data, so the rule (ancestors included) lives in one place.
         $access = $this->fieldInfo($directory, $request)['access'];
+        $accepted = $write === [] ? [] : $translation->getBlueprint()->filter($translation->withClearedTranslatedValues($write), true, true);
         $forced = [];
         foreach ($paths as $path) {
-            if (!$access->isWriteBlocked($path) && self::hasPath($write, $path)) {
+            if (!$access->isWriteBlocked($path) && self::hasPath($accepted, $path)) {
                 $forced[$path] = $translation->getNestedProperty($path);
             }
         }
