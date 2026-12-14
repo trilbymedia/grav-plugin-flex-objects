@@ -15,7 +15,10 @@ use Grav\Framework\Flex\Storage\FolderStorage;
 use Grav\Plugin\Api\Exceptions\ApiException;
 use Grav\Plugin\Api\PermissionResolver;
 use Grav\Plugin\FlexObjects\Api\FlexApiController;
+use Grav\Plugin\FlexObjects\Database\FlexDb;
 use Grav\Plugin\FlexObjects\Flex;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
+use Grav\Plugin\FlexObjects\Vendor\TrilbyMedia\GravDbKit\Database\ConnectionFactory;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -28,7 +31,8 @@ use Psr\Http\Message\ServerRequestInterface;
  * batch, the translations route, ETags per language, `ignored`, `untranslated=` and FieldAccess under the overlay.
  *
  * A site with en, fr and de (fallback on). `books` (folder storage) translates `title`, `summary` and `internal`
- * (`security@: admin.super`); `price` is shared. `plain` has no translatable field.
+ * (`security@: admin.super`); `price` is shared. `plain` has no translatable field. `items` is `books` again in
+ * database storage (SQLite in memory), where lists run as SQL.
  */
 #[CoversClass(FlexApiController::class)]
 class FlexApiControllerContentLanguageTest extends TestCase
@@ -92,13 +96,23 @@ class FlexApiControllerContentLanguageTest extends TestCase
         $this->granted = [];
         $this->controller = null;
 
+        $grav = Grav::instance();
+        $db = new FlexDb();
+        $db->useConnection(ConnectionFactory::sqlite(':memory:', $db->options()));
+        $db->migrate();
+        unset($grav['flex_db']);
+        $grav['flex_db'] = static fn () => $db;
+        $grav['locator']->addPath('user-data', basename(self::$relative), self::$relative);
+
         $rel = self::$relative;
+        $books = "  title:\n    type: text\n    translate: true\n    list: true\n    search: true\n"
+            . "  summary:\n    type: textarea\n    translate: true\n"
+            . "  internal:\n    type: text\n    translate: true\n    security@: admin.super\n"
+            . "  price:\n    type: number\n    list: true\n";
         $site = [
-            'books' => "  title:\n    type: text\n    translate: true\n    list: true\n    search: true\n"
-                . "  summary:\n    type: textarea\n    translate: true\n"
-                . "  internal:\n    type: text\n    translate: true\n    security@: admin.super\n"
-                . "  price:\n    type: number\n    list: true\n",
+            'books' => $books,
             'plain' => "  title:\n    type: text\n    list: true\n",
+            'items' => $books,
         ];
         $this->directories = [];
         foreach ($site as $type => $fields) {
@@ -106,13 +120,14 @@ class FlexApiControllerContentLanguageTest extends TestCase
             file_put_contents($file, "title: " . ucfirst($type) . "\ntype: flex-objects\nexport: true\nform:\n  fields:\n" . preg_replace('/^/m', '  ', $fields));
             $config = [
                 'enabled' => true,
-                'data' => ['storage' => ['class' => FolderStorage::class, 'options' => ['folder' => "{$rel}/data/{$type}"]]],
+                'data' => ['storage' => $type === 'items'
+                    ? ['class' => DatabaseStorage::class, 'options' => ['media_folder' => 'user-data://' . basename($rel) . '/media/items']]
+                    : ['class' => FolderStorage::class, 'options' => ['folder' => "{$rel}/data/{$type}"]]],
                 'admin' => ['permissions' => ["flex.{$type}" => ['type' => 'crudl']]],
             ];
             $this->directories[$type] = new FlexDirectory($type, $file, $config);
         }
 
-        $grav = Grav::instance();
         $flex = new CoreFlex([], []);
         foreach ($this->directories as $directory) {
             $flex->addDirectory($directory);
@@ -124,6 +139,9 @@ class FlexApiControllerContentLanguageTest extends TestCase
         $this->put('books', 'dune', ['title' => 'Dune', 'summary' => 'Spice.', 'price' => 12]);
         $this->put('books', 'emma', ['title' => 'Emma', 'price' => 8]);
         $this->put('plain', 'one', ['title' => 'One']);
+        $this->put('items', 'hobbit', ['title' => 'The Hobbit', 'summary' => 'A hobbit goes there and back again.', 'internal' => 'shelf 9', 'price' => 10]);
+        $this->put('items', 'dune', ['title' => 'Dune', 'summary' => 'Spice.', 'price' => 12]);
+        $this->put('items', 'emma', ['title' => 'Emma', 'price' => 8]);
     }
 
     protected function tearDown(): void
@@ -301,6 +319,40 @@ class FlexApiControllerContentLanguageTest extends TestCase
         // A directory that isn't translatable: rows as before, no `__meta`.
         $rows = $this->json($this->call('index', ['type' => 'plain'], ['lang' => 'fr']))['data'];
         self::assertArrayNotHasKey('__meta', $rows[0]);
+    }
+
+    #[Test]
+    public function a_database_directory_answers_the_same_lists_in_sql(): void
+    {
+        foreach (['books', 'items'] as $type) {
+            $this->call('update', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'summary' => 'Un hobbit.', 'internal' => 'rayon 9']);
+            $this->call('update', ['type' => $type, 'key' => 'dune'], ['lang' => 'fr'], ['title' => 'Dune (fr)']);
+        }
+        $storage = $this->directories['items']->getStorage();
+        self::assertInstanceOf(DatabaseStorage::class, $storage);
+
+        $queries = [
+            ['lang' => 'fr', 'search' => 'Le Hobbit'],
+            ['lang' => 'fr', 'search' => 'Hobbit'],
+            ['search' => 'Le Hobbit'],
+            ['lang' => 'fr', 'untranslated' => 'fr'],
+            ['untranslated' => 'de'],
+            ['lang' => 'fr', 'sort' => 'title', 'order' => 'desc'],
+            ['lang' => 'de', 'sort' => 'title'],
+            ['lang' => 'fr', 'untranslated' => 'fr', 'sort' => 'title', 'per_page' => 1],
+        ];
+        foreach ($queries as $query) {
+            $files = $this->json($this->call('index', ['type' => 'books'], $query));
+            $before = $storage->getCallCounts()['query'];
+            $sql = $this->json($this->call('index', ['type' => 'items'], $query));
+            $label = (string) json_encode($query);
+            // One query answered the whole list (a refused one is followed by probes per condition).
+            self::assertSame($before + 1, $storage->getCallCounts()['query'], $label . ': ' . $storage->getQueryRefusal());
+            self::assertNull($storage->getQueryRefusal(), $label . ': ' . $storage->getQueryRefusal());
+            $strip = static fn (array $rows): array => array_map(static fn (array $row): array => [$row['key'], $row['title'], $row['__meta']['translations']], $rows);
+            self::assertSame($strip($files['data']), $strip($sql['data']), $label);
+            self::assertSame($files['meta']['pagination']['total'] ?? null, $sql['meta']['pagination']['total'] ?? null, $label);
+        }
     }
 
     #[Test]
