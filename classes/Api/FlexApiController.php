@@ -950,13 +950,14 @@ class FlexApiController extends AbstractApiController
         // The status counts the translatable fields the caller may read (null: all of them, as the database keeps it).
         $statusFields = null;
         $translate = $this->translateConfig($directory);
-        if ($translate !== null) {
+        $readable = $translate !== null ? $this->translatablePaths($directory, $access) : [];
+        // A caller who may read no translatable field has nothing to translate: `untranslated` is ignored, as `lang` is.
+        if ($translate !== null && $readable !== []) {
             $untranslated = $this->requestedLanguage($translate, $query['untranslated'] ?? null, 'untranslated');
             if ($untranslated !== null && $untranslated === $translate->getSource()) {
                 $untranslated = null;
                 $keys = [];
             }
-            $readable = $this->translatablePaths($directory, $access);
             if (count($readable) < count($translate->getFields())) {
                 $statusFields = $readable;
             }

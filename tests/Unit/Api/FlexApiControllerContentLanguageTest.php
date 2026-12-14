@@ -116,6 +116,8 @@ class FlexApiControllerContentLanguageTest extends TestCase
             'notes' => "  title:\n    type: text\n    translate: true\n"
                 . "  header.subtitle:\n    type: text\n    translate: true\n    security@: admin.super\n"
                 . "  header.label:\n    type: text\n",
+            'memos' => "  title:\n    type: text\n    list: true\n"
+                . "  remark:\n    type: text\n    translate: true\n    security@: admin.super\n",
         ];
         $this->directories = [];
         foreach ($site as $type => $fields) {
@@ -550,6 +552,46 @@ class FlexApiControllerContentLanguageTest extends TestCase
 
         $data = $this->json($this->call('metadata', ['type' => 'plain']))['data'];
         self::assertArrayNotHasKey('translate', $data);
+
+        // A caller who may read only some translatable fields gets those.
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.memos.list', 'flex.memos.read'];
+        $this->controller = null;
+        $data = $this->json($this->call('metadata', ['type' => 'books']))['data'];
+        self::assertSame(['source' => 'en', 'fields' => ['title', 'summary']], $data['translate']);
+    }
+
+    #[Test]
+    public function a_caller_who_may_read_no_translatable_field_sees_a_directory_without_translations(): void
+    {
+        $this->put('memos', 'one', ['title' => 'One', 'remark' => 'R', '_translations' => ['fr' => ['remark' => 'R fr']]]);
+        self::assertSame(['source' => 'en', 'fields' => ['remark']], $this->json($this->call('metadata', ['type' => 'memos']))['data']['translate']);
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.memos.list', 'flex.memos.read'];
+        $this->controller = null;
+
+        // The metadata keeps its block with no fields, so a client never falls back to the blueprint's hints.
+        self::assertSame(['source' => 'en', 'fields' => []], $this->json($this->call('metadata', ['type' => 'memos']))['data']['translate']);
+
+        // `lang` and `untranslated` are ignored, as in a directory that isn't translatable: the source view, its
+        // ETag, `translatable: []` and no status.
+        $source = $this->call('show', ['type' => 'memos', 'key' => 'one']);
+        foreach ([[], ['lang' => 'fr'], ['lang' => 'fr', 'untranslated' => 'fr']] as $query) {
+            $response = $this->call('show', ['type' => 'memos', 'key' => 'one'], $query);
+            self::assertSame($this->etag($source), $this->etag($response));
+            self::assertSame(['translatable' => []], array_intersect_key($this->json($response)['data']['__meta'], array_flip(['translatable', 'translations', 'language'])));
+            $rows = $this->json($this->call('index', ['type' => 'memos'], $query))['data'];
+            self::assertCount(1, $rows);
+            self::assertSame([], $rows[0]['__meta']['translatable']);
+            self::assertArrayNotHasKey('translations', $rows[0]['__meta']);
+        }
+
+        // A save with the ETag it was given, as the client sends it (without `lang`), goes through.
+        $this->granted[] = 'flex.memos.update';
+        $etag = $this->etag($this->call('show', ['type' => 'memos', 'key' => 'one'], ['lang' => 'fr']));
+        self::assertSame(200, $this->statusOf('update', ['type' => 'memos', 'key' => 'one'], [], ['title' => 'One!'], $etag));
+        self::assertSame(['fr' => ['remark' => 'R fr']], $this->stored('memos', 'one')['_translations']);
     }
 
     // ------------------------------------------------------------------ helpers

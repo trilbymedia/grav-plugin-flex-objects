@@ -85,13 +85,20 @@ trait ServesTranslations
      * The language a request reads or writes, from `?lang=`, and the directory set to load its objects in it.
      *
      * @return string|null The language when it is not the source language; null for the source view, and for a
-     *                     directory that isn't translatable (which ignores `lang`).
+     *                     directory that isn't translatable (which ignores `lang`). A caller who may read none of the
+     *                     translatable fields has nothing to translate: `lang` is ignored for them too, so they read
+     *                     and write the source view (its ETag included), as in a directory that isn't translatable.
      * @throws ValidationException 422 for a malformed or unsupported language.
      */
     private function contentLanguage(FlexDirectory $directory, ServerRequestInterface $request): ?string
     {
         $config = $this->translateConfig($directory);
         if ($config === null) {
+            return null;
+        }
+        if ($this->translatablePaths($directory, $this->fieldInfo($directory, $request)['access']) === []) {
+            $directory->setContentLanguage($config->getSource());
+
             return null;
         }
 
@@ -160,30 +167,33 @@ trait ServesTranslations
 
     /**
      * The translation part of an object's `__meta`: `language`, `source_language`, `translatable` and `translations`
-     * (the status of every language but the source). Only `translatable: []` for a directory that isn't translatable.
+     * (the status of every language but the source). Only `translatable: []` for a directory that isn't translatable,
+     * and for a caller who may read none of its translatable fields (the directory has no translations for them).
      *
      * @return array<string, mixed>
      */
     private function translationMeta(FlexDirectory $directory, FlexObjectInterface $object, FieldAccess $access): array
     {
         $config = $this->translateConfig($directory);
-        if ($config === null || !$object instanceof FlexObject || !method_exists($object, 'getTranslationStatus')) {
+        $fields = $this->translatablePaths($directory, $access);
+        if ($config === null || $fields === [] || !$object instanceof FlexObject || !method_exists($object, 'getTranslationStatus')) {
             return ['translatable' => []];
         }
 
         // Over the fields the caller may read: a field hidden from them never makes their translation partial.
-        $status = $object->getTranslationStatus($this->translatablePaths($directory, $access));
+        $status = $object->getTranslationStatus($fields);
 
         return [
             'language' => $object->getLanguage(),
             'source_language' => $config->getSource(),
-            'translatable' => $this->translatablePaths($directory, $access),
+            'translatable' => $fields,
             'translations' => $status === [] ? new \stdClass() : $status,
         ];
     }
 
     /**
-     * The `translate` block of the directory metadata, or null when the directory isn't translatable.
+     * The `translate` block of the directory metadata: the source language and the translatable fields the caller may
+     * read (`[]` when it may read none of them), or null when the directory isn't translatable.
      *
      * @return array{source: string, fields: list<string>}|null
      */
