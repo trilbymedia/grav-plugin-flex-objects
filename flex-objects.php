@@ -47,7 +47,7 @@ use function is_array;
 class FlexObjectsPlugin extends Plugin
 {
     /** @var string */
-    protected const MIN_GRAV_VERSION = '2.2.43';
+    protected const MIN_GRAV_VERSION = '2.2.46';
 
     /** @var string The first Admin2 with the relation picker; blueprints.yaml asks for it with `if_installed`. */
     protected const MIN_ADMIN2_VERSION = '2.2.32';

@@ -11,6 +11,7 @@
     * `bin/plugin flex-objects translations status <type>` counts complete, partial and missing translations per language, and `translations prune <type> [--lang=xx] [--dry-run]` removes translated values of fields that are no longer translatable and of languages the site no longer supports
     * The doctor reports fields that can't be translatable (relations, files, passwords, indexed fields, the key field), a field named `_translations`, a source language the site doesn't support, `translate: true` on a site with one language, and translated values nothing reads any more
 2. [](#improved)
+    * Needs Grav 2.2.46 (2.0.0 needed 2.2.43): translated content and label keys use core classes that are new in 2.2.46
     * The API never takes the stored translations from a request body and never returns them, and a field hidden by `security@` stays hidden and unwritable in every language
     * API requests load objects in their source language unless they ask for another one with `lang`, whatever the site's active language
     * Adding or removing a site language, or changing a collection's translatable fields, rebuilds only the database values that depend on them
