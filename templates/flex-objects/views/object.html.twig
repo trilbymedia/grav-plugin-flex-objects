@@ -30,11 +30,14 @@
             {%- if status == 'complete' %}{% set alternates = alternates|merge([lang]) %}{% endif %}
         {%- endfor %}
         {%- if alternates|length > 1 %}
-            {%- set object_path = (page.route == '/' ? '' : page.route) ~ '/id' ~ config.system.param_sep ~ id|url_encode %}
-            {%- for lang in alternates %}
-                {%- do flex.addAlternateLink(lang, grav.pages.baseUrl(lang, true) ~ object_path) %}
+            {#- The page's route in each language: a page translated into a language can have a slug of its own there. #}
+            {%- set routes = page.translatedLanguages is defined ? page.translatedLanguages() : [] %}
+            {%- set object_param = '/id' ~ config.system.param_sep ~ id|url_encode %}
+            {%- for lang in alternates|merge(['x-default']) %}
+                {%- set code = lang == 'x-default' ? source : lang %}
+                {%- set route = routes[code] ?? page.route %}
+                {%- do flex.addAlternateLink(lang, grav.pages.baseUrl(code, true) ~ (route == '/' ? '' : route) ~ object_param) %}
             {%- endfor %}
-            {%- do flex.addAlternateLink('x-default', grav.pages.baseUrl(source, true) ~ object_path) %}
         {%- endif %}
     {%- endif %}
 
