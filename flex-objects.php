@@ -277,8 +277,35 @@ class FlexObjectsPlugin extends Plugin
                 'onPageTask' => [
                     ['onPageTask', -10]
                 ],
+                'onOutputGenerated' => [
+                    ['onOutputGenerated', 0]
+                ],
             ]);
         }
+    }
+
+    /**
+     * [onOutputGenerated] Write the alternate language links the object view collected into the page's `<head>`:
+     * Assets would turn this site's absolute URLs into relative ones, and search engines want them absolute.
+     */
+    public function onOutputGenerated(Event $event): void
+    {
+        $flex = $this->grav['flex_objects'] ?? null;
+        $output = $event['output'] ?? null;
+        if (!$flex instanceof Flex || !is_string($output) || !method_exists($flex, 'getAlternateLinks')) {
+            return;
+        }
+        $links = $flex->getAlternateLinks();
+        $pos = $links ? stripos($output, '</head>') : false;
+        if ($pos === false) {
+            return;
+        }
+
+        $html = '';
+        foreach ($links as $hreflang => $url) {
+            $html .= '<link rel="alternate" hreflang="' . htmlspecialchars((string) $hreflang, ENT_QUOTES) . '" href="' . htmlspecialchars($url, ENT_QUOTES) . '">' . "\n";
+        }
+        $event['output'] = substr($output, 0, $pos) . $html . substr($output, $pos);
     }
 
     /**

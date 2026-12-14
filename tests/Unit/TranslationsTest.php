@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Grav\Plugin\FlexObjects\Tests\Unit;
 
+use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Language\Language;
 use Grav\Framework\Flex\Flex as CoreFlex;
@@ -13,12 +14,15 @@ use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Plugin\Console\TranslationsCommand;
 use Grav\Plugin\FlexObjects\Doctor;
+use Grav\Plugin\FlexObjects\Flex as PluginFlex;
+use Grav\Plugin\FlexObjectsPlugin;
 use Grav\Plugin\FlexObjects\TranslationOverlays;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use ReflectionProperty;
+use RocketTheme\Toolbox\Event\Event;
 
 require_once __DIR__ . '/../../cli/TranslationsCommand.php';
 
@@ -250,6 +254,41 @@ YAML;
         // Nothing to say about a collection without translatable fields.
         self::languages(['en', 'fr', 'de']);
         self::assertSame([], array_filter($this->doctorItems(['title' => 'Books', 'form' => ['fields' => ['title' => ['type' => 'text']]]]), static fn (array $i): bool => str_contains($i[1], 'translat')));
+    }
+
+    #[Test]
+    public function alternate_links_go_into_the_head_with_absolute_urls(): void
+    {
+        $flex = new PluginFlex(new CoreFlex([], []), []);
+        $flex->addAlternateLink('en', 'https://example.test/books/id:dune');
+        $flex->addAlternateLink('fr', 'https://example.test/fr/books/id:dune?a=1&b=2');
+        $flex->addAlternateLink('x-default', 'https://example.test/books/id:dune');
+        // Not a language code, and not an absolute URL: left out.
+        $flex->addAlternateLink('fr"><script>', 'https://example.test/');
+        $flex->addAlternateLink('de', '/de/books/id:dune');
+        self::assertSame(['en', 'fr', 'x-default'], array_keys($flex->getAlternateLinks()));
+
+        $grav = Grav::instance();
+        unset($grav['flex_objects']);
+        $grav['flex_objects'] = static fn () => $flex;
+        $plugin = new FlexObjectsPlugin('flex-objects', $grav, new Config([]));
+        $event = new Event(['output' => "<html><head><title>Dune</title></head><body></body></html>"]);
+        $plugin->onOutputGenerated($event);
+
+        self::assertSame(
+            "<html><head><title>Dune</title>"
+            . "<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.test/books/id:dune\">\n"
+            . "<link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.test/fr/books/id:dune?a=1&amp;b=2\">\n"
+            . "<link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.test/books/id:dune\">\n"
+            . "</head><body></body></html>",
+            $event['output']
+        );
+
+        // Nothing collected, or no head: the output is left as it is.
+        $event = new Event(['output' => 'plain text']);
+        $plugin->onOutputGenerated($event);
+        self::assertSame('plain text', $event['output']);
+        unset($grav['flex_objects']);
     }
 
     /**

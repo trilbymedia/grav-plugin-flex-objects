@@ -21,6 +21,23 @@
         {% do page.title(title) %}
     {% endif %}
 
+    {#- Translated content (Grav 2.2.46): alternate links to this object in its source language and in every language
+        it is completely translated into, written into the page's head once it is rendered. #}
+    {%- if page and id is not empty and flex.addAlternateLink is defined and directory.isTranslatable is defined and directory.isTranslatable() %}
+        {%- set source = directory.getTranslateConfig().getSource() %}
+        {%- set alternates = [source] %}
+        {%- for lang, status in object.translationStatus %}
+            {%- if status == 'complete' %}{% set alternates = alternates|merge([lang]) %}{% endif %}
+        {%- endfor %}
+        {%- if alternates|length > 1 %}
+            {%- set object_path = (page.route == '/' ? '' : page.route) ~ '/id' ~ config.system.param_sep ~ id|url_encode %}
+            {%- for lang in alternates %}
+                {%- do flex.addAlternateLink(lang, grav.pages.baseUrl(lang, true) ~ object_path) %}
+            {%- endfor %}
+            {%- do flex.addAlternateLink('x-default', grav.pages.baseUrl(source, true) ~ object_path) %}
+        {%- endif %}
+    {%- endif %}
+
     {% set layout = options.layout ?? 'default' %}
     {% set context = options ?? {} %}
 
