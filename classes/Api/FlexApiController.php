@@ -30,6 +30,7 @@ class FlexApiController extends AbstractApiController
 {
     use HandlesMediaUploads;
     use TranslatesAdminLabels;
+    use ResolvesFlexLabels;
     use ServesRelations;
     use ChecksDeletes;
     use ServesTrash;
@@ -128,11 +129,14 @@ class FlexApiController extends AbstractApiController
      * callables) and non-scalar shapes return null, so the frontend falls back
      * to showing the raw value rather than a wrong label.
      *
+     * With the directory type and field name, plain option labels are looked up under their option keys
+     * (`FLEX_<TYPE>.FIELDS.<FIELD>.OPTIONS.<OPTION>`) first.
+     *
      * @param mixed $options
      * @param bool $translate Whether the labels are translated (not needed to tell whether options exist).
      * @return array<string, string>|null
      */
-    private function normalizeOptionLabels($options, bool $translate = true): ?array
+    private function normalizeOptionLabels($options, bool $translate = true, ?string $type = null, ?string $field = null): ?array
     {
         if (!is_array($options) || $options === []) {
             return null;
@@ -144,10 +148,27 @@ class FlexApiController extends AbstractApiController
             if (is_array($label)) {
                 return null;
             }
-            $map[(string) $value] = $translate ? $this->translateLabel((string) $label) : (string) $label;
+            $map[(string) $value] = (string) $label;
         }
 
-        return $map;
+        if (!$translate) {
+            return $map;
+        }
+        if ($type !== null && $field !== null && $field !== '') {
+            return $this->flexOptionLabels($type, $field, $map);
+        }
+
+        return array_map(fn (string $label): string => $this->translateLabel($label), $map);
+    }
+
+    /**
+     * The admin language chain primed for this request ({@see primeAdminLanguages()}).
+     *
+     * @return string[]|null
+     */
+    protected function flexLabelLanguages(): ?array
+    {
+        return $this->adminLabelLanguages;
     }
 
     /**
@@ -412,8 +433,8 @@ class FlexApiController extends AbstractApiController
             }
 
             try {
-                $title = $this->translateLabel($directory->getTitle());
-                $description = $this->translateLabel($directory->getDescription());
+                $title = $this->flexDirectoryTitle($directory);
+                $description = $this->flexDirectoryDescription($directory);
                 $icon = $directory->getConfig('admin.menu.list.icon') ?? 'fa-list';
             } catch (\Throwable $e) {
                 $title = $type;
@@ -523,6 +544,7 @@ class FlexApiController extends AbstractApiController
         }
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
         $indexFields = method_exists($directory, 'getIndexFields') ? $directory->getIndexFields() : [];
+        $type = $directory->getFlexType();
 
         // `selectable`: whether `fields=` would return the field as a column for this caller, the answer the column
         // chooser needs (it does not follow `filter`, which `filter: false` turns off). `index`: the value is kept in
@@ -539,8 +561,8 @@ class FlexApiController extends AbstractApiController
             $info['flat'],
             $info['resolved'],
             (array) ($directory->getConfig('admin.list.fields') ?? []),
-            fn (string $label): string => $this->translateLabel($label),
-            fn ($options): ?array => $this->normalizeOptionLabels($options),
+            fn (string $label, string $name = ''): string => $this->flexFieldLabel($type, $name, 'LABEL', $label),
+            fn ($options, string $name = ''): ?array => $this->normalizeOptionLabels($options, true, $type, $name),
         ));
     }
 
@@ -714,8 +736,8 @@ class FlexApiController extends AbstractApiController
             $url = $directory->getBlueprintFile();
             // A blueprint that fails to load is still listed (so it can be found and disabled), under its type.
             try {
-                $title = $this->translateLabel($directory->getTitle());
-                $description = $this->translateLabel($directory->getDescription() ?? '');
+                $title = $this->flexDirectoryTitle($directory);
+                $description = $this->flexDirectoryDescription($directory);
             } catch (\Throwable $e) {
                 $title = $directory->getFlexType();
                 $description = '';
@@ -2812,10 +2834,10 @@ class FlexApiController extends AbstractApiController
 
         return [
             'type'          => $directory->getFlexType(),
-            'title'         => $this->translateLabel($menu['title'] ?? $directory->getTitle()),
-            'description'   => $this->translateLabel($directory->getDescription() ?? ''),
+            'title'         => $this->flexDirectoryTitle($directory, $menu['title'] ?? null),
+            'description'   => $this->flexDirectoryDescription($directory),
             'icon'          => $menu['icon'] ?? 'fa-file',
-            'list'          => $this->translateConfigLabels($list),
+            'list'          => $this->translateConfigLabels($this->flexListColumnLabels($directory->getFlexType(), $list)),
             'edit'          => $this->translateConfigLabels($config['edit'] ?? []),
             'search'        => $directory->getConfig('data.search') ?? [],
             'field_types'   => $fieldTypes,
@@ -2856,7 +2878,7 @@ class FlexApiController extends AbstractApiController
                 $fieldTypes[$fieldName] = $listDef['type'] ?? $formDef['type'] ?? 'text';
 
                 $options = $listDef['options'] ?? $formDef['options'] ?? null;
-                $normalized = $access->isBlocked((string) $fieldName) ? null : $this->normalizeOptionLabels($options);
+                $normalized = $access->isBlocked((string) $fieldName) ? null : $this->normalizeOptionLabels($options, true, $directory->getFlexType(), (string) $fieldName);
                 if ($normalized !== null) {
                     $fieldOptions[$fieldName] = $normalized;
                 }
@@ -2919,8 +2941,8 @@ class FlexApiController extends AbstractApiController
 
         return [
             'enabled'       => true,
-            'label'         => $detail['label'] ?? $relatedDirectory->getTitle(),
-            'title'         => $detail['title'] ?? ($detail['label'] ?? $relatedDirectory->getTitle()),
+            'label'         => $detail['label'] ?? $this->flexTitleText($relatedDirectory),
+            'title'         => $detail['title'] ?? ($detail['label'] ?? $this->flexTitleText($relatedDirectory)),
             'icon'          => $detail['icon'] ?? 'fa-list',
             'limit'         => max(1, (int) ($detail['limit'] ?? ($relatedOptions['per_page'] ?? 10))),
             'actions'       => $canEdit || $canDelete,

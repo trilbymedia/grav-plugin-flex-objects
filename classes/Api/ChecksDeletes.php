@@ -248,7 +248,7 @@ trait ChecksDeletes
                     $item['on_delete'] = $relation->onDelete;
                     $fieldLabel = $source ? ($source->getBlueprint()->schema()->get($relation->field)['label'] ?? null) : null;
                     if (is_string($fieldLabel) && $fieldLabel !== '') {
-                        $item['field_label'] = $this->translateLabel($fieldLabel);
+                        $item['field_label'] = $this->flexFieldLabel($type, (string) $relation->field, 'LABEL', $fieldLabel);
                     }
                 }
                 $item += ['count' => $entry['count'], 'items' => []];

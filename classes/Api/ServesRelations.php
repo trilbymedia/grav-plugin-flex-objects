@@ -160,12 +160,12 @@ trait ServesRelations
     private function directoryTitle(FlexDirectory $directory): string
     {
         try {
-            $title = $directory->getConfig('admin.menu.list.title') ?? $directory->getTitle();
+            $title = $this->flexDirectoryTitle($directory, $directory->getConfig('admin.menu.list.title'));
         } catch (\Throwable $e) {
-            $title = $directory->getFlexType();
+            $title = '';
         }
 
-        return $this->translateLabel(is_string($title) && $title !== '' ? $title : $directory->getFlexType());
+        return $title !== '' ? $title : $this->translateLabel($directory->getFlexType());
     }
 
     /**
