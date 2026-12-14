@@ -324,12 +324,15 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     }
 
     /**
-     * The directory of this type in Grav's `flex` service, if there is one: where the translation settings and language come from when core passed no options.
+     * The directory of this type in Grav's `flex` service, if there is one: where the translation settings and language come from when core passed no options. Never boots Grav for it: a storage built outside a running site (a script, a test) has no directory to ask.
      */
     private function directory(): ?FlexDirectory
     {
         try {
-            $grav = Grav::instance();
+            $grav = (new \ReflectionProperty(Grav::class, 'instance'))->getValue();
+            if (!$grav instanceof Grav) {
+                return null;
+            }
             $flex = isset($grav['flex']) ? $grav['flex'] : null;
             $directory = is_object($flex) && method_exists($flex, 'getDirectory') ? $flex->getDirectory($this->type) : null;
         } catch (\Throwable) {

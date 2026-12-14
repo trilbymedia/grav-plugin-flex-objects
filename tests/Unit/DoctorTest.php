@@ -129,6 +129,10 @@ class DoctorTest extends TestCase
     #[Test]
     public function a_blueprint_array_is_checked_without_a_file(): void
     {
+        // Loading a blueprint reads the plugin container's form field types: a bare Grav answers, rather than booting one.
+        $grav = $this->createMock(Grav::class);
+        $grav->method('offsetGet')->willReturnCallback(static fn ($key) => $key === 'plugins' ? (object) ['formFieldTypes' => []] : null);
+        (new \ReflectionProperty(Grav::class, 'instance'))->setValue(null, $grav);
         $file = $this->dir . '/books.yaml';
 
         self::assertStringContainsString('is empty or not a YAML map', $this->doctor->checkBlueprintArray('books', [], $file)[0]['message']);
@@ -141,9 +145,6 @@ class DoctorTest extends TestCase
         self::assertFileDoesNotExist($file);
 
         // A sound blueprint, with the site's own settings merged in as Grav merges them.
-        $grav = $this->createMock(Grav::class);
-        $grav->method('offsetGet')->willReturnCallback(static fn ($key) => $key === 'plugins' ? (object) ['formFieldTypes' => []] : null);
-        (new \ReflectionProperty(Grav::class, 'instance'))->setValue(null, $grav);
         $blueprint = ['title' => 'Books', 'form' => ['fields' => ['title' => ['type' => 'text', 'list' => 'link']]]];
         $site = ['data' => ['storage' => $this->dir . '/data/books.json']];
 
