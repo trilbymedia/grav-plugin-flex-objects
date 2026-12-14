@@ -113,6 +113,9 @@ class FlexApiControllerContentLanguageTest extends TestCase
             'books' => $books,
             'plain' => "  title:\n    type: text\n    list: true\n",
             'items' => $books,
+            'notes' => "  title:\n    type: text\n    translate: true\n"
+                . "  header.subtitle:\n    type: text\n    translate: true\n    security@: admin.super\n"
+                . "  header.label:\n    type: text\n",
         ];
         $this->directories = [];
         foreach ($site as $type => $fields) {
@@ -479,6 +482,28 @@ class FlexApiControllerContentLanguageTest extends TestCase
 
         $this->call('deleteTranslation', ['type' => 'books', 'key' => 'hobbit', 'lang' => 'fr']);
         self::assertSame(['fr' => ['internal' => 'rayon 9']], $this->stored('books', 'hobbit')['_translations']);
+    }
+
+    #[Test]
+    public function a_nested_security_field_is_never_written_into_a_translation_from_its_fallback(): void
+    {
+        $this->put('notes', 'one', ['title' => 'One', 'header' => ['subtitle' => 'Internal v1', 'label' => 'L']]);
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.notes.list', 'flex.notes.read', 'flex.notes.update'];
+        $this->controller = null;
+
+        // The caller may not write header.subtitle: the stored value the write keeps for it is the English fallback,
+        // which must not become a French value of its own.
+        $response = $this->call('update', ['type' => 'notes', 'key' => 'one'], ['lang' => 'fr'], ['title' => 'Un', 'header' => ['subtitle' => 'x']]);
+        self::assertSame(200, $response->getStatusCode());
+        $row = $this->stored('notes', 'one');
+        self::assertSame(['fr' => ['title' => 'Un']], $row['_translations']);
+        self::assertSame('Internal v1', $row['header']['subtitle']);
+
+        // The same through a batch.
+        $this->call('batch', ['type' => 'notes'], ['lang' => 'fr'], ['action' => 'update', 'keys' => ['one'], 'data' => ['header' => ['subtitle' => 'y']]]);
+        self::assertSame(['fr' => ['title' => 'Un']], $this->stored('notes', 'one')['_translations']);
     }
 
     #[Test]

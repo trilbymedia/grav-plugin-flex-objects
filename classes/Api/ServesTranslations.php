@@ -261,9 +261,12 @@ trait ServesTranslations
             $this->updateObject($directory, $translation, $write, [], $request);
         }
 
+        // A path the caller may not write is in $write only as the value the merge kept for it, which in a translation
+        // is the resolved one (often the fallback): it is never stored as the language's own value.
+        $access = $this->fieldInfo($directory, $request)['access'];
         $forced = [];
         foreach ($paths as $path) {
-            if (self::hasPath($write, $path)) {
+            if (!$access->isWriteBlocked($path) && self::hasPath($write, $path)) {
                 $forced[$path] = $translation->getNestedProperty($path);
             }
         }
