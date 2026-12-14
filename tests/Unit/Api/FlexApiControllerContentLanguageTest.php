@@ -482,6 +482,42 @@ class FlexApiControllerContentLanguageTest extends TestCase
     }
 
     #[Test]
+    public function the_status_counts_the_fields_the_caller_may_read(): void
+    {
+        foreach (['books', 'items'] as $type) {
+            $this->call('update', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit', 'summary' => 'Un hobbit.']);
+            self::assertSame('partial', $this->json($this->call('show', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'fr']))['data']['__meta']['translations']['fr'], 'internal is not translated');
+        }
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.update', 'flex.items.list', 'flex.items.read', 'flex.items.update'];
+        $this->controller = null;
+        foreach (['books', 'items'] as $type) {
+            // Everything this caller can see is translated: complete for them, and not in their untranslated list.
+            self::assertSame('complete', $this->json($this->call('show', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'fr']))['data']['__meta']['translations']['fr'], $type);
+            $rows = $this->json($this->call('index', ['type' => $type], ['lang' => 'fr', 'untranslated' => 'fr']))['data'];
+            $keys = array_column($rows, 'key');
+            sort($keys);
+            self::assertSame(['dune', 'emma'], $keys, $type);
+            $rows = $this->json($this->call('index', ['type' => $type], ['lang' => 'fr', 'search' => 'Le Hobbit']))['data'];
+            self::assertSame('complete', $rows[0]['__meta']['translations']['fr'], $type);
+        }
+    }
+
+    #[Test]
+    public function removing_a_language_the_site_no_longer_has_keeps_the_values_the_caller_may_not_write(): void
+    {
+        $this->put('books', 'silmarillion', ['title' => 'The Silmarillion', 'internal' => 'shelf 9', 'price' => 10, '_translations' => ['es' => ['title' => 'El Silmarillion', 'internal' => 'estante 9']]]);
+
+        $this->super = false;
+        $this->granted = ['api.access', 'flex.books.list', 'flex.books.read', 'flex.books.update'];
+        $this->controller = null;
+        $response = $this->call('deleteTranslation', ['type' => 'books', 'key' => 'silmarillion', 'lang' => 'es']);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['es' => ['internal' => 'estante 9']], $this->stored('books', 'silmarillion')['_translations']);
+    }
+
+    #[Test]
     public function the_metadata_names_the_source_and_the_translatable_fields(): void
     {
         $data = $this->json($this->call('metadata', ['type' => 'books']))['data'];

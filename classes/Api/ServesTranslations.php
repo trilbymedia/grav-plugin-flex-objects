@@ -171,7 +171,8 @@ trait ServesTranslations
             return ['translatable' => []];
         }
 
-        $status = $object->getTranslationStatus();
+        // Over the fields the caller may read: a field hidden from them never makes their translation partial.
+        $status = $object->getTranslationStatus($this->translatablePaths($directory, $access));
 
         return [
             'language' => $object->getLanguage(),
@@ -331,27 +332,30 @@ trait ServesTranslations
             }
         }
 
-        // A field the caller may not write keeps its translated value: only the rest of the translation goes.
+        // A field the caller may not write keeps its translated value: only the rest of the translation goes. The
+        // language may be one the site no longer supports, so the base object's overlay is written directly, as
+        // `translations prune` does (core writes the languages changed on the base and keeps the others as stored).
         $own = $config->getOwnValues([FlexTranslateConfig::KEY => $object->getTranslationOverlay()], $lang);
         $kept = array_filter(array_keys($own), static fn (string $path): bool => $access->isWriteBlocked($path));
-        $base = $object;
         try {
             if ($kept === []) {
                 $object->removeTranslation($lang);
             } else {
-                $translation = $object->getTranslation($lang, true);
-                if ($translation instanceof FlexObject && $translation->isTranslation()) {
-                    $translation->setTranslatedValues(array_fill_keys(array_values(array_diff(array_keys($own), $kept)), null));
-                    $translation->save();
-                    $base = $translation->getTranslationBase();
+                $values = [];
+                foreach ($kept as $path) {
+                    FlexTranslateConfig::setPath($values, $path, $own[$path]);
                 }
+                $overlay = $object->getTranslationOverlay();
+                $overlay[$lang] = $values;
+                $object->setNestedProperty(FlexTranslateConfig::KEY, $overlay);
+                $object->save();
             }
         } catch (\Exception $e) {
             throw $this->saveFailure('Failed to remove the translation: ', $e);
         }
 
-        $status = $base->getTranslationStatus();
-        $this->fireAdminEvent('onAdminAfterSave', ['object' => $base]);
+        $status = $object->getTranslationStatus($this->translatablePaths($directory, $access));
+        $this->fireAdminEvent('onAdminAfterSave', ['object' => $object]);
 
         return ApiResponse::create(
             ['translations' => $status === [] ? new \stdClass() : $status],

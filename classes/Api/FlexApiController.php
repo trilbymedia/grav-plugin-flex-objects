@@ -947,6 +947,8 @@ class FlexApiController extends AbstractApiController
         // `untranslated=xx`: objects whose translation into xx isn't complete. Every object is complete in the
         // source language, so nothing matches there.
         $untranslated = null;
+        // The status counts the translatable fields the caller may read (null: all of them, as the database keeps it).
+        $statusFields = null;
         $translate = $this->translateConfig($directory);
         if ($translate !== null) {
             $untranslated = $this->requestedLanguage($translate, $query['untranslated'] ?? null, 'untranslated');
@@ -954,9 +956,15 @@ class FlexApiController extends AbstractApiController
                 $untranslated = null;
                 $keys = [];
             }
+            $readable = $this->translatablePaths($directory, $access);
+            if (count($readable) < count($translate->getFields())) {
+                $statusFields = $readable;
+            }
         }
 
-        if ($this->hasQueryableStorage($directory)) {
+        // The database's list of complete translations counts every field: a caller who may not read some of them
+        // gets `untranslated` from the objects themselves.
+        if ($this->hasQueryableStorage($directory) && ($untranslated === null || $statusFields === null)) {
             $orderBy = $sortField !== null ? [$sortField => $sortOrder] : [];
             $pushFilters = $filters;
             if ($untranslated !== null) {
@@ -995,7 +1003,7 @@ class FlexApiController extends AbstractApiController
         }
         if ($untranslated !== null) {
             $collection = $collection->filter(static fn (FlexObjectInterface $object): bool => !method_exists($object, 'getTranslationStatus')
-                || ($object->getTranslationStatus()[$untranslated] ?? null) !== 'complete');
+                || ($object->getTranslationStatus($statusFields)[$untranslated] ?? null) !== 'complete');
         }
 
         // Search the directory's search fields the caller may read; with none of those left there is no search.
