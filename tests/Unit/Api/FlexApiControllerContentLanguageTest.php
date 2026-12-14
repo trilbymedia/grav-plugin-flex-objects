@@ -105,7 +105,7 @@ class FlexApiControllerContentLanguageTest extends TestCase
         $grav['locator']->addPath('user-data', basename(self::$relative), self::$relative);
 
         $rel = self::$relative;
-        $books = "  title:\n    type: text\n    translate: true\n    list: true\n    search: true\n"
+        $books = "  title:\n    type: text\n    translate: true\n    list: true\n    search: true\n    validate:\n      required: true\n"
             . "  summary:\n    type: textarea\n    translate: true\n"
             . "  internal:\n    type: text\n    translate: true\n    security@: admin.super\n"
             . "  price:\n    type: number\n    list: true\n";
@@ -229,8 +229,18 @@ class FlexApiControllerContentLanguageTest extends TestCase
         $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['summary' => 'Un hobbit.']);
         self::assertSame(['fr' => ['title' => 'The Hobbit', 'summary' => 'Un hobbit.']], $this->stored('books', 'hobbit')['_translations']);
 
-        $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => '', 'summary' => '']);
+        // `title` is required: clearing it in French removes the French value, and the answer shows the fallback.
+        $response = $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => '', 'summary' => '']);
         self::assertArrayNotHasKey('_translations', $this->stored('books', 'hobbit'));
+        $data = $this->json($response)['data'];
+        self::assertSame('The Hobbit', $data['title']);
+        self::assertSame('A hobbit goes there and back again.', $data['summary']);
+        self::assertSame('missing', $data['__meta']['translations']['fr']);
+
+        // A required field the translation doesn't write (empty since before it was required) doesn't block it.
+        $this->put('books', 'blank', ['price' => 3]);
+        self::assertSame(200, $this->statusOf('update', ['type' => 'books', 'key' => 'blank'], ['lang' => 'fr'], ['summary' => 'Vide']));
+        self::assertSame(['fr' => ['summary' => 'Vide']], $this->stored('books', 'blank')['_translations']);
     }
 
     #[Test]
