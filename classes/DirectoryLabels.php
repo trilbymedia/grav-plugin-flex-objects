@@ -241,22 +241,46 @@ final class DirectoryLabels
     }
 
     /**
-     * Strings of every directory, for the Translations section.
+     * The strings of every enabled directory, grouped by the language its labels are written in: the collection's
+     * `translate.source` when it names one, else `$default` (the site's default language, see {@see sourceLanguage()}).
      *
      * @param iterable<FlexDirectory> $directories
-     * @return array<string, string>
+     * @return array<string, array<string, string>> `[lang => [key => text]]`
      */
-    public static function stringsFor(iterable $directories): array
+    public static function stringsByLanguage(iterable $directories, string $default): array
     {
         $out = [];
         foreach ($directories as $directory) {
             if ($directory instanceof FlexDirectory && $directory->isEnabled()) {
-                $out += self::strings($directory);
+                $lang = self::directorySource($directory, $default);
+                $out[$lang] = ($out[$lang] ?? []) + self::strings($directory);
             }
         }
-        ksort($out);
+        foreach ($out as &$strings) {
+            ksort($strings);
+        }
+        unset($strings);
 
-        return $out;
+        return array_filter($out);
+    }
+
+    /**
+     * The language a directory's blueprint is written in: `translate.source` (as the normaliser keeps it, or as the
+     * blueprint writes it when no field is translatable), else `$default`.
+     */
+    private static function directorySource(FlexDirectory $directory, string $default): string
+    {
+        $source = $directory->getConfig('data.translate.source');
+        if (!is_string($source) || $source === '') {
+            try {
+                $top = $directory->getBlueprint()->get('translate');
+            } catch (Throwable) {
+                $top = null;
+            }
+            $source = is_array($top) ? ($top['source'] ?? null) : null;
+        }
+
+        return is_string($source) && $source !== '' ? $source : $default;
     }
 
     /**

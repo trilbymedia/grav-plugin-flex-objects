@@ -935,7 +935,8 @@ class FlexObjectsPlugin extends Plugin
         $list[] = [
             'provider' => 'plugin:' . $this->name,
             'fingerprint' => DirectoryLabels::fingerprint($directories, $language, $this->grav['locator']),
-            'strings' => static fn (): array => [$language => DirectoryLabels::stringsFor($directories)],
+            // Each collection under the language its labels are written in (`translate.source`, else the default).
+            'strings' => static fn (): array => DirectoryLabels::stringsByLanguage($directories, $language),
         ];
         $event['contributions'] = $list;
     }

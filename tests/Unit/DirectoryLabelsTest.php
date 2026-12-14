@@ -104,6 +104,20 @@ class DirectoryLabelsTest extends TestCase
     }
 
     #[Test]
+    public function each_collection_contributes_under_its_source_language(): void
+    {
+        $books = $this->directory('books', ['title' => 'Books', 'form' => ['fields' => []]]);
+        $recipes = $this->directory('recettes', ['title' => 'Recettes', 'translate' => ['source' => 'fr'], 'form' => ['fields' => []]]);
+        $notes = $this->directory('notes', ['title' => 'Notizen', 'form' => ['fields' => []]], [], ['source' => 'de', 'fields' => ['title']]);
+
+        self::assertSame([
+            'en' => ['FLEX_BOOKS.TITLE' => 'Books'],
+            'fr' => ['FLEX_RECETTES.TITLE' => 'Recettes'],
+            'de' => ['FLEX_NOTES.TITLE' => 'Notizen'],
+        ], DirectoryLabels::stringsByLanguage([$books, $recipes, $notes], 'en'));
+    }
+
+    #[Test]
     public function the_fingerprint_changes_with_what_is_listed(): void
     {
         self::assertNotSame(sha1(implode('|', ['v1', 'en'])), DirectoryLabels::fingerprint([], 'en'), 'cached string lists made before container titles were listed are rebuilt');
@@ -215,7 +229,7 @@ class DirectoryLabelsTest extends TestCase
      * @param array<string, mixed> $yaml The blueprint as written.
      * @param array<string, mixed> $columns `admin.list.fields`
      */
-    private function directory(string $type, array $yaml, array $columns = []): FlexDirectory
+    private function directory(string $type, array $yaml, array $columns = [], ?array $translate = null): FlexDirectory
     {
         if ($this->dir === '') {
             $this->dir = sys_get_temp_dir() . '/flex-labels-' . bin2hex(random_bytes(4));
@@ -233,7 +247,11 @@ class DirectoryLabelsTest extends TestCase
         $directory->method('isEnabled')->willReturn(true);
         $directory->method('getBlueprintFile')->willReturn($file);
         $directory->method('getBlueprint')->willReturn($blueprint);
-        $directory->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => $key === 'admin.list.fields' ? $columns : $default);
+        $directory->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => match ($key) {
+            'admin.list.fields' => $columns,
+            'data.translate.source' => $translate['source'] ?? $default,
+            default => $default,
+        });
 
         return $directory;
     }
