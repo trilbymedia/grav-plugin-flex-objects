@@ -862,7 +862,9 @@ final class TrashManager
             try {
                 foreach ($directory->getIndex(array_map('strval', array_keys($keys)), 'key')->getCollection() as $key => $object) {
                     if ($object instanceof FlexObjectInterface) {
-                        $objects[$type][(string)$key] = $object;
+                        // A directory loading another language gives translated objects, which never write a
+                        // relation (a shared field): the re-link changes the base object.
+                        $objects[$type][(string)$key] = method_exists($object, 'getTranslationBase') ? $object->getTranslationBase() : $object;
                     }
                 }
             } catch (Throwable) {

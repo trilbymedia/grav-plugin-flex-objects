@@ -120,4 +120,33 @@ class TrashTranslationTest extends TrashTestCase
             self::assertSame(['widget'], array_map('strval', $index->getKeys()));
         }
     }
+
+    #[Test]
+    public function a_restore_relinks_the_base_object_when_its_directory_loads_another_language(): void
+    {
+        $file = self::$root . '/blueprints/tbooks.yaml';
+        file_put_contents($file, "title: Tbooks\ntype: flex-objects\nform:\n  fields:\n    title:\n      type: text\n      translate: true\n    author:\n      type: relation\n      to: authors\n      on_delete: nullify\n");
+        $books = new FlexDirectory('tbooks', $file, ['enabled' => true, 'data' => ['storage' => ['class' => FolderStorage::class, 'options' => ['folder' => self::$relative . '/data/tbooks']]], 'admin' => ['permissions' => ['flex.tbooks' => ['type' => 'crudl']]]]);
+        $this->directories['tbooks'] = $books;
+        Grav::instance()['flex']->addDirectory($books);
+
+        $this->put('authors', 'tolkien', ['name' => 'J.R.R. Tolkien']);
+        $this->put('tbooks', 'hobbit', ['title' => 'The Hobbit', 'author' => 'tolkien']);
+        $french = $this->get('tbooks', 'hobbit')?->getTranslation('fr', true);
+        $french->setTranslatedValues(['title' => 'Le Hobbit']);
+        $french->save();
+
+        $this->delete('authors', 'tolkien');
+        self::assertNull($this->get('tbooks', 'hobbit')?->getNestedProperty('author'));
+
+        // A frontend request in French loads translated books: the re-link still writes the shared relation.
+        $books->setContentLanguage('fr');
+        self::assertTrue($this->get('tbooks', 'hobbit')->isTranslation());
+        $result = $this->trash->restore('authors', $this->entryOf('authors', 'tolkien')['id']);
+        self::assertCount(1, $result['relinked']);
+
+        $row = $books->getStorage()->readRows(['hobbit' => null])['hobbit'];
+        self::assertSame('tolkien', $row['author'] ?? null);
+        self::assertSame(['fr' => ['title' => 'Le Hobbit']], $row[FlexTranslateConfig::KEY]);
+    }
 }
