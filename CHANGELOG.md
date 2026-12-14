@@ -6,13 +6,14 @@
     * The doctor notes option values that can't get a label key of their own, and two collection types that share one (`a-b` and `a_b`)
     * **Translated content**: fields with `translate: true` hold one value per language on a site with more than one language, stored inside the object's own record, while shared fields such as prices, dates and relations stay single. The frontend shows each language's values with fallback to the source language, and the object view adds `hreflang` alternate links for the languages an object is completely translated into. Needs Grav 2.2.46
     * API: `?lang=xx` reads an object, a list, a search or an export in that language, and writes a PATCH or a batch update into that language's translation (translatable fields only; shared fields sent anyway are left alone and listed in `ignored`). `untranslated=xx` lists the objects whose translation isn't complete, `DELETE /flex-objects/{type}/{key}/translations/{lang}` removes one translation, objects carry their language and the status of each translation in `__meta`, and the metadata names the source language and the translatable fields. Each language has its own ETag, so translators of different languages and editors of the shared fields never conflict
-    * Database storage keeps the values of translatable fields per language, so lists, filters, search, sorting and `untranslated` in a translation are answered by the database too. Migration `0002` rebuilds the values table once
+    * Database storage keeps the values of translatable fields per language, with fallback applied, so lists, filters, search, sorting and `untranslated` in a translation are answered by the database too. A new migration rebuilds the values table, and each collection fills it in again on its next request, or with `bin/plugin flex-objects db reindex`
     * The collection builder has a Translatable switch for text, text area, markdown, email, URL, phone, select, radio, date and selectize fields, and a Source language setting
     * `bin/plugin flex-objects translations status <type>` counts complete, partial and missing translations per language, and `translations prune <type> [--lang=xx] [--dry-run]` removes translated values of fields that are no longer translatable and of languages the site no longer supports
     * The doctor reports fields that can't be translatable (relations, files, passwords, indexed fields, the key field), a field named `_translations`, a source language the site doesn't support, `translate: true` on a site with one language, and translated values nothing reads any more
 2. [](#improved)
     * The API never takes the stored translations from a request body and never returns them, and a field hidden by `security@` stays hidden and unwritable in every language
     * API requests load objects in their source language unless they ask for another one with `lang`, whatever the site's active language
+    * Adding or removing a site language, or changing a collection's translatable fields, rebuilds only the database values that depend on them
 
 # v2.0.0
 ## 12/10/2026
