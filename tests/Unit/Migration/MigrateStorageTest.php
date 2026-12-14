@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Tests\Unit\Migration;
 
 use Grav\Framework\Flex\FlexIndex;
+use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\FolderStorage;
 use Grav\Framework\Flex\Storage\SimpleStorage;
@@ -133,6 +134,40 @@ class MigrateStorageTest extends StorageTestCase
         self::assertSame($expected, $this->hashes($this->simple('a')));
         self::assertNull($this->state()->readLock(), 'The lock is released');
         self::assertSame('done', $this->state()->readProgress()['status']);
+    }
+
+    #[Test]
+    public function the_translation_overlay_goes_along_both_ways(): void
+    {
+        $rows = $this->fixture(4);
+        $rows['thing-01'][FlexTranslateConfig::KEY] = ['fr' => ['name' => 'Chose 1'], 'de' => ['name' => 'Ding 1']];
+        $rows['thing-03'][FlexTranslateConfig::KEY] = ['fr' => ['name' => 'Chose 3', 'note' => 'remarque']];
+        $translate = FlexTranslateConfig::create(['name', 'note'], 'en', ['en', 'fr', 'de']);
+
+        $a = $this->folder('a');
+        $a->replaceRows($rows);
+        $expected = $this->hashes($a);
+
+        $db = $this->database();
+        $db->setTranslateConfig($translate);
+        $result = $this->migration($a, $db)->run();
+        self::assertTrue($result['ok'], json_encode($result['verify']));
+        self::assertSame($expected, $this->hashes($this->database()));
+        self::assertSame(['fr' => ['name' => 'Chose 1'], 'de' => ['name' => 'Ding 1']], $this->database()->readRows(['thing-01' => null])['thing-01'][FlexTranslateConfig::KEY]);
+
+        // The moved rows have their French values for queries.
+        $french = $this->database();
+        $french->setTranslateConfig($translate);
+        $french->setQueryLanguage('fr');
+        $found = $french->query(new \Grav\Framework\Flex\FlexStorageQuery(conditions: [['field' => 'name', 'op' => 'in', 'value' => ['Chose 1', 'Chose 3', 'Thing 2']]]));
+        self::assertNotNull($found, (string)$french->getQueryRefusal());
+        self::assertSame(['thing-01', 'thing-02', 'thing-03'], $found->keys);
+
+        $b = $this->folder('b');
+        $result = $this->migration($this->database(), $b)->run();
+        self::assertTrue($result['ok'], json_encode($result['verify']));
+        self::assertSame($expected, $this->hashes($this->folder('b')));
+        self::assertSame(['fr' => ['name' => 'Chose 3', 'note' => 'remarque']], $this->folder('b')->readRows(['thing-03' => null])['thing-03'][FlexTranslateConfig::KEY]);
     }
 
     #[Test]
