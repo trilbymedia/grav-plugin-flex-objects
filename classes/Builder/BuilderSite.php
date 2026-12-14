@@ -29,7 +29,11 @@ class BuilderSite
     /** A storage key used only to ask a storage where an object's files would go. */
     private const PROBE_KEY = '0123456789abcdef0123456789abcdef';
 
-    public function __construct(protected readonly Grav $grav)
+    /**
+     * @param string[]|null $labelLanguages The admin language chain labels are shown in (null: the active site
+     *                                      language).
+     */
+    public function __construct(protected readonly Grav $grav, protected readonly ?array $labelLanguages = null)
     {
     }
 
@@ -116,7 +120,7 @@ class BuilderSite
                 continue;
             }
             try {
-                $title = (string) $directory->getTitle();
+                $title = method_exists($directory, 'getTranslatedTitle') ? (string) $directory->getTranslatedTitle($this->labelLanguages) : (string) $directory->getTitle();
             } catch (Throwable) {
                 $title = $directory->getFlexType();
             }

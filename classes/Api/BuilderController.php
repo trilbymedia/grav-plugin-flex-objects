@@ -6,6 +6,7 @@ namespace Grav\Plugin\FlexObjects\Api;
 
 use Grav\Framework\Psr7\Response;
 use Grav\Plugin\Api\Controllers\AbstractApiController;
+use Grav\Plugin\Api\Controllers\TranslatesAdminLabels;
 use Grav\Plugin\Api\Exceptions\ApiException;
 use Grav\Plugin\Api\Response\ApiResponse;
 use Grav\Plugin\FlexObjects\Builder\BlueprintBuilder;
@@ -30,6 +31,10 @@ use function is_string;
  */
 class BuilderController extends AbstractApiController
 {
+    use TranslatesAdminLabels;
+
+    /** The request the builder runs for: collection titles are given in its admin language. */
+    private ?ServerRequestInterface $builderRequest = null;
     private const TITLES = [400 => 'Bad Request', 404 => 'Not Found', 409 => 'Conflict', 422 => 'Unprocessable Entity', 500 => 'Internal Server Error'];
 
     /**
@@ -144,11 +149,21 @@ class BuilderController extends AbstractApiController
     {
         $this->requireSuper($request);
         $this->requirePermission($request, 'api.config.write');
+        $this->builderRequest = $request;
     }
 
     protected function builder(): BlueprintBuilder
     {
-        return new BlueprintBuilder(new BuilderSite($this->grav));
+        $languages = null;
+        if ($this->builderRequest !== null) {
+            try {
+                $languages = $this->primeAdminLanguages($this->builderRequest);
+            } catch (\Throwable) {
+                // The site language, as before.
+            }
+        }
+
+        return new BlueprintBuilder(new BuilderSite($this->grav, $languages));
     }
 
     /**
