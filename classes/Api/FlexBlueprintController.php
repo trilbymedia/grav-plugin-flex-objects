@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Api;
 
 use Grav\Common\Language\Language;
+use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Framework\Flex\FlexLabels;
 use Grav\Plugin\Api\Controllers\BlueprintController;
@@ -53,8 +54,9 @@ class FlexBlueprintController extends BlueprintController
 
         $blueprint = $directory->getBlueprint();
         $data = $this->serializeBlueprint($blueprint, $type);
+        $data['title'] = $this->editorTitle($directory, (array) $blueprint->form());
         if (DirectoryLabels::available()) {
-            $data['fields'] = $this->localizeFields($type, $data['fields'], FlexDirectoryConfig::flattenFields($blueprint->fields()));
+            $data['fields'] = $this->localizeFields($type, $data['fields'], FlexDirectoryConfig::flattenFields($blueprint->fields()), DirectoryLabels::containers($blueprint->fields()));
         }
 
         // Fire event to allow plugins to modify the serialized blueprint fields
@@ -70,18 +72,45 @@ class FlexBlueprintController extends BlueprintController
     }
 
     /**
+     * The editor's title: the form's own title when the blueprint has one, else the directory title, looked up under
+     * `FLEX_<TYPE>.TITLE` in the admin language like the directory title everywhere else.
+     *
+     * @param array<string, mixed> $form
+     */
+    private function editorTitle(FlexDirectory $directory, array $form): string
+    {
+        $title = $form['title'] ?? null;
+
+        return $this->flexDirectoryTitle($directory, is_string($title) && $title !== '' ? $title : null);
+    }
+
+    /**
      * Field labels, help, placeholders and option labels under their derived keys (`FLEX_<TYPE>.FIELDS.…`), for the
-     * data fields whose blueprint text is plain. The serializer has already translated the ones that are keys.
+     * data fields whose blueprint text is plain, and the titles and labels of sections, tabs and fieldsets
+     * (`FLEX_<TYPE>.FIELDS.<NAME>.TITLE` / `.LABEL`). The serializer has already translated the ones that are keys.
      *
      * @param list<array<string, mixed>> $fields Serialized fields.
      * @param array<string, array<string, mixed>> $declared Data fields of the blueprint as written, by name.
+     * @param array<string, array<string, mixed>> $containers Sections, tabs and fieldsets as written, by name
+     *                                                         ({@see DirectoryLabels::containers()}).
      * @return list<array<string, mixed>>
      */
-    private function localizeFields(string $type, array $fields, array $declared): array
+    private function localizeFields(string $type, array $fields, array $declared, array $containers = []): array
     {
         foreach ($fields as $i => $field) {
             $name = is_string($field['name'] ?? null) ? $field['name'] : '';
-            $raw = $declared[$name] ?? null;
+            if (in_array($field['type'] ?? null, DirectoryLabels::CONTAINER_TYPES, true)) {
+                $container = $containers[$name] ?? null;
+                foreach (DirectoryLabels::CONTAINER_PARTS as $prop => $part) {
+                    $text = is_array($container) ? ($container[$prop] ?? null) : null;
+                    if (is_string($text) && $text !== '' && !DirectoryLabels::isKey($text) && isset($field[$prop])) {
+                        $fields[$i][$prop] = $this->flexFieldLabel($type, $name, $part, $text);
+                    }
+                }
+                $raw = null;
+            } else {
+                $raw = $declared[$name] ?? null;
+            }
             if (is_array($raw)) {
                 foreach (DirectoryLabels::FIELD_PARTS as $prop => $part) {
                     $text = $raw[$prop] ?? null;
@@ -114,7 +143,7 @@ class FlexBlueprintController extends BlueprintController
             }
 
             if (is_array($field['fields'] ?? null)) {
-                $fields[$i]['fields'] = $this->localizeFields($type, $field['fields'], $declared);
+                $fields[$i]['fields'] = $this->localizeFields($type, $field['fields'], $declared, $containers);
             }
         }
 

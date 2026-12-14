@@ -29,6 +29,15 @@ final class DirectoryLabels
     /** Field types that never show a label. */
     private const UNLABELLED_TYPES = ['hidden'];
 
+    /** Editor containers whose `title` or `label` gets a key, `FLEX_<TYPE>.FIELDS.<NAME>.TITLE` or `.LABEL`. */
+    public const CONTAINER_TYPES = ['section', 'tab', 'fieldset'];
+
+    /** Container properties that get a key, by the key's last segment. */
+    public const CONTAINER_PARTS = ['title' => 'TITLE', 'label' => 'LABEL'];
+
+    /** Field types the API's blueprint serializer names its children through without adding their own name. */
+    private const LAYOUT_TYPES = ['tabs', 'tab', 'section', 'fieldset', 'columns', 'column', 'conditional', 'page-exists', 'elements', 'element'];
+
     public static function available(): bool
     {
         return class_exists(FlexLabels::class);
@@ -124,9 +133,47 @@ final class DirectoryLabels
     }
 
     /**
+     * The section, tab and fieldset containers of a blueprint's fields, by the name the API's blueprint serializer
+     * gives them (the editor receives them under that `name`): a container's own key, under the name of the data
+     * field it sits in, if any. Leading-dot keys bind under their parent's name, as they do in the serializer.
+     *
+     * @param array<mixed> $fields Blueprint fields as written.
+     * @return array<string, array<string, mixed>>
+     */
+    public static function containers(array $fields, string $prefix = '', string $parent = ''): array
+    {
+        $out = [];
+        foreach ($fields as $key => $field) {
+            if (!is_array($field) || !is_string($key) || $key === '') {
+                continue;
+            }
+
+            if ($key[0] === '.') {
+                $base = $parent !== '' ? $parent : rtrim($prefix, '.');
+                $name = $base !== '' ? $base . $key : substr($key, 1);
+            } else {
+                $name = $prefix !== '' ? "{$prefix}.{$key}" : $key;
+            }
+
+            $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
+            if (in_array($type, self::CONTAINER_TYPES, true)) {
+                $out[$name] = $field;
+            }
+
+            // An `element` group's children are named after the elements field: none of them is a container to key.
+            if (is_array($field['fields'] ?? null) && $type !== 'element') {
+                $out += self::containers($field['fields'], in_array($type, self::LAYOUT_TYPES, true) ? $prefix : $name, $name);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Every plain-text label of a directory with its derived key, as key => text: the title and description, each
-     * data field's label (the humanized name when it has none), help, placeholder and option labels, and the list
-     * column labels. Labels that are language keys already are left out: they belong to whoever ships them.
+     * data field's label (the humanized name when it has none), help, placeholder and option labels, the titles and
+     * labels of its sections, tabs and fieldsets, and the list column labels. Labels that are language keys already
+     * are left out: they belong to whoever ships them.
      *
      * @return array<string, string>
      */
@@ -175,6 +222,15 @@ final class DirectoryLabels
             }
         }
 
+        foreach (self::containers($blueprint->fields()) as $name => $container) {
+            foreach (self::CONTAINER_PARTS as $prop => $part) {
+                $key = FlexLabels::fieldKey($type, $name, $part);
+                if (!isset($out[$key])) {
+                    $add($key, $container[$prop] ?? null);
+                }
+            }
+        }
+
         foreach ($columns as $name => $column) {
             if (is_array($column)) {
                 $add(FlexLabels::fieldKey($type, (string) $name, 'COLUMN'), $column['field']['label'] ?? null);
@@ -204,7 +260,7 @@ final class DirectoryLabels
     }
 
     /**
-     * Changes whenever the strings can: the enabled directories, each blueprint file's path and mtime, the
+     * Changes whenever the strings can: the version of what is listed, the enabled directories, each blueprint file's path and mtime, the
      * `user/config/flex/*.yaml` mtimes and the source language. Stats files only, so it is cheap on every request.
      *
      * @param iterable<FlexDirectory> $directories
@@ -212,7 +268,7 @@ final class DirectoryLabels
      */
     public static function fingerprint(iterable $directories, string $language, ?UniformResourceLocator $locator = null): string
     {
-        $parts = ['v1', $language];
+        $parts = ['v2', $language];
         foreach ($directories as $type => $directory) {
             if (!$directory instanceof FlexDirectory || !$directory->isEnabled()) {
                 continue;

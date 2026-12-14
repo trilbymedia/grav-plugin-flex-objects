@@ -11,6 +11,7 @@ use Grav\Framework\Flex\FlexDirectory;
 use Grav\Plugin\FlexObjects\Api\DirectoryFields;
 use Grav\Plugin\FlexObjects\Api\FlexApiController;
 use Grav\Plugin\FlexObjects\Api\FlexBlueprintController;
+use Grav\Plugin\FlexObjects\DirectoryLabels;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
@@ -37,6 +38,9 @@ class FlexLabelsResolveTest extends TestCase
             'FLEX_BOOKS.FIELDS.GENRE.OPTIONS.SCIFI' => 'Science-fiction',
             'FLEX_BOOKS.FIELDS.YEAR.COLUMN' => 'Année',
             'FLEX_AUTHORS.FIELDS.NAME.COLUMN' => 'Nom',
+            'FLEX_BOOKS.FIELDS.MAIN.TITLE' => 'Principal',
+            'FLEX_BOOKS.FIELDS.ADDRESS.LABEL' => 'Adresse',
+            'FLEX_BOOKS.FIELDS.EXTRA.TITLE' => 'NOT USED',
             'ICU.PLUGIN_ADMIN.PUBLISHED' => 'Publié',
             // A derived key for a label written as a key is never used.
             'FLEX_BOOKS.FIELDS.PUBLISHED.LABEL' => 'NOT USED',
@@ -185,6 +189,58 @@ class FlexLabelsResolveTest extends TestCase
         self::assertSame('Science-fiction', $fields[2]['options'][1]['label']);
         self::assertSame('Fantasy', $fields[2]['options'][0]['label']);
         self::assertSame('Publié', $fields[3]['label'], 'a key label keeps its own translation');
+    }
+
+    #[Test]
+    public function the_editor_blueprint_resolves_section_tab_and_fieldset_titles(): void
+    {
+        $controller = new FlexBlueprintController($this->grav, new Config([]));
+        (new ReflectionProperty($controller, 'flexLanguages'))->setValue($controller, ['fr', 'en']);
+
+        $serialized = [
+            ['name' => 'tabs', 'type' => 'tabs', 'fields' => [
+                ['name' => 'main', 'type' => 'tab', 'title' => 'Main', 'fields' => [
+                    ['name' => 'address', 'type' => 'fieldset', 'label' => 'Address', 'fields' => [
+                        ['name' => 'title', 'type' => 'text', 'label' => 'Title'],
+                    ]],
+                    ['name' => 'details', 'type' => 'section', 'title' => 'Details'],
+                ]],
+                ['name' => 'extra', 'type' => 'tab', 'title' => 'Avancé'],
+            ]],
+        ];
+        $raw = [
+            'tabs' => ['type' => 'tabs', 'fields' => [
+                'main' => ['type' => 'tab', 'title' => 'Main', 'fields' => [
+                    'address' => ['type' => 'fieldset', 'label' => 'Address', 'fields' => ['title' => ['type' => 'text', 'label' => 'Title']]],
+                    'details' => ['type' => 'section', 'title' => 'Details'],
+                ]],
+                'extra' => ['type' => 'tab', 'title' => 'PLUGIN_ADMIN.ADVANCED'],
+            ]],
+        ];
+
+        $tabs = $this->call($controller, 'localizeFields', 'books', $serialized, ['title' => ['type' => 'text', 'label' => 'Title']], DirectoryLabels::containers($raw))[0]['fields'];
+
+        self::assertSame('Principal', $tabs[0]['title']);
+        self::assertSame('Adresse', $tabs[0]['fields'][0]['label'], 'a fieldset label gets the LABEL key');
+        self::assertSame('Titre', $tabs[0]['fields'][0]['fields'][0]['label']);
+        self::assertSame('Details', $tabs[0]['fields'][1]['title'], 'nothing translated: the blueprint text');
+        self::assertSame('Avancé', $tabs[1]['title'], 'a title written as a key keeps its own translation');
+    }
+
+    #[Test]
+    public function the_editor_blueprint_title_is_the_directory_title(): void
+    {
+        $controller = new FlexBlueprintController($this->grav, new Config([]));
+        (new ReflectionProperty($controller, 'flexLanguages'))->setValue($controller, ['fr', 'en']);
+        $directory = $this->createMock(FlexDirectory::class);
+        $directory->method('getFlexType')->willReturn('books');
+        $directory->method('getTitle')->willReturn('Books');
+        $directory->method('getTranslatedTitle')->willReturnCallback(static fn (?array $languages = null) => in_array('fr', $languages ?? [], true) ? 'Livres' : 'Books');
+        (new ReflectionProperty(\Grav\Plugin\Api\Controllers\BlueprintController::class, 'adminLabelLanguages'))->setValue($controller, ['fr', 'en']);
+
+        self::assertSame('Livres', $this->call($controller, 'editorTitle', $directory, []));
+        self::assertSame('Livres', $this->call($controller, 'editorTitle', $directory, ['title' => 'Books']), 'a form title is looked up under the title key too');
+        self::assertSame('Publié', $this->call($controller, 'editorTitle', $directory, ['title' => 'PLUGIN_ADMIN.PUBLISHED']));
     }
 
     /**

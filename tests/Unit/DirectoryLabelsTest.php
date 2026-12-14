@@ -62,8 +62,51 @@ class DirectoryLabelsTest extends TestCase
             'FLEX_BOOKS.FIELDS.STATUS.LABEL' => 'Status',
             // `in-review` and `in review` collide and `-` has no key: those keep their plain labels.
             'FLEX_BOOKS.FIELDS.STATUS.OPTIONS.DRAFT' => 'Draft',
+            // The tab's title.
+            'FLEX_BOOKS.FIELDS.MAIN.TITLE' => 'Main',
             'FLEX_BOOKS.FIELDS.TITLE.COLUMN' => 'Book title',
-        ], $strings, 'key labels (published), hidden fields and container titles are left out');
+        ], $strings, 'key labels (published) and hidden fields are left out');
+    }
+
+    #[Test]
+    public function sections_tabs_and_fieldsets_get_keys_for_their_titles_and_labels(): void
+    {
+        $fields = [
+            'tabs' => ['type' => 'tabs', 'fields' => [
+                'content' => ['type' => 'tab', 'title' => 'Content', 'fields' => [
+                    'details' => ['type' => 'section', 'title' => 'Details', 'fields' => [
+                        'title' => ['type' => 'text', 'label' => 'Title'],
+                    ]],
+                    'address' => ['type' => 'fieldset', 'label' => 'Address', 'fields' => [
+                        'address.street' => ['type' => 'text', 'label' => 'Street'],
+                    ]],
+                ]],
+                'advanced' => ['type' => 'tab', 'title' => 'PLUGIN_ADMIN.ADVANCED', 'fields' => [
+                    'columns' => ['type' => 'columns', 'fields' => [
+                        'left' => ['type' => 'column', 'fields' => [
+                            'more' => ['type' => 'section', 'title' => 'More', 'text' => 'Extra settings'],
+                        ]],
+                    ]],
+                ]],
+            ]],
+        ];
+
+        self::assertSame(['content', 'details', 'address', 'advanced', 'more'], array_keys(DirectoryLabels::containers($fields)), 'named as the API names them: layout containers add no prefix');
+
+        $strings = DirectoryLabels::strings($this->directory('books', ['title' => 'Books', 'form' => ['fields' => $fields]]));
+        self::assertSame('Content', $strings['FLEX_BOOKS.FIELDS.CONTENT.TITLE'] ?? null);
+        self::assertSame('Details', $strings['FLEX_BOOKS.FIELDS.DETAILS.TITLE'] ?? null);
+        self::assertSame('Address', $strings['FLEX_BOOKS.FIELDS.ADDRESS.LABEL'] ?? null, 'the key follows the property the blueprint uses');
+        self::assertSame('More', $strings['FLEX_BOOKS.FIELDS.MORE.TITLE'] ?? null);
+        self::assertArrayNotHasKey('FLEX_BOOKS.FIELDS.ADVANCED.TITLE', $strings, 'a title written as a key is left out');
+        self::assertArrayNotHasKey('FLEX_BOOKS.FIELDS.TABS.TITLE', $strings);
+        self::assertArrayNotHasKey('FLEX_BOOKS.FIELDS.COLUMNS.TITLE', $strings);
+    }
+
+    #[Test]
+    public function the_fingerprint_changes_with_what_is_listed(): void
+    {
+        self::assertNotSame(sha1(implode('|', ['v1', 'en'])), DirectoryLabels::fingerprint([], 'en'), 'cached string lists made before container titles were listed are rebuilt');
     }
 
     #[Test]
