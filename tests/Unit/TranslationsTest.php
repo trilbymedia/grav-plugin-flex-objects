@@ -9,12 +9,15 @@ use Grav\Common\Grav;
 use Grav\Common\Language\Language;
 use Grav\Framework\Flex\Flex as CoreFlex;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexDirectoryConfig;
 use Grav\Framework\Flex\FlexObject;
 use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Plugin\Console\TranslationsCommand;
 use Grav\Plugin\FlexObjects\Doctor;
 use Grav\Plugin\FlexObjects\Flex as PluginFlex;
+use Grav\Plugin\FlexObjects\Migration\MigrationTargets;
+use Grav\Plugin\FlexObjects\Storage\DatabaseStorage;
 use Grav\Plugin\FlexObjectsPlugin;
 use Grav\Plugin\FlexObjects\TranslationOverlays;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -289,6 +292,21 @@ YAML;
         $plugin->onOutputGenerated($event);
         self::assertSame('plain text', $event['output']);
         unset($grav['flex_objects']);
+    }
+
+    #[Test]
+    public function a_database_migration_target_translates_as_its_directory_without_the_flex_service(): void
+    {
+        FlexDirectoryConfig::registerStorageType('database', DatabaseStorage::class);
+        // A directory Grav's `flex` service doesn't hold (a migration run outside a booted site).
+        $grav = Grav::instance();
+        unset($grav['flex']);
+        $grav['flex'] = static fn () => new CoreFlex([], []);
+
+        $target = MigrationTargets::resolve($this->books, 'database')['target'];
+        self::assertInstanceOf(DatabaseStorage::class, $target);
+        self::assertTrue($target->getTranslateConfig()->isEnabled());
+        self::assertSame(['title', 'summary', 'meta.subtitle'], $target->getTranslateConfig()->getFields());
     }
 
     #[Test]

@@ -140,6 +140,9 @@ final class MigrationTargets
         if (!empty($options['index_fields']) && !isset($options['index_relations'])) {
             $options['index_relations'] = $directory->getRelationFields();
         }
+        // How the directory translates its content, as core's createStorage() passes it: a database target then
+        // writes values per language without looking for the directory in Grav's `flex` service.
+        $options['translate_config'] ??= static fn () => $directory->getTranslateConfig();
 
         if (!is_a($class, FlexStorageInterface::class, true)) {
             throw new MigrationRefused([sprintf('%s is not a Flex storage class.', $class)]);
