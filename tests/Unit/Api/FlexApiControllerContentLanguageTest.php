@@ -385,6 +385,36 @@ class FlexApiControllerContentLanguageTest extends TestCase
     }
 
     #[Test]
+    public function without_site_fallback_both_storages_resolve_the_same_values(): void
+    {
+        // fr would fall back to de, but the site doesn't fall back: an untranslated field shows the source value.
+        $config = Grav::instance()['config'];
+        $config->set('system.languages.translations_fallback', false);
+        $config->set('system.languages.content_fallback', ['fr' => ['de']]);
+        Grav::instance()['language']->resetFallbackPageExtensions();
+        try {
+            $this->tearDown();
+            $this->setUp();
+            foreach (['books', 'items'] as $type) {
+                self::assertSame(['fr', 'en'], $this->directories[$type]->getTranslateConfig()->getChain('fr'));
+                $this->call('update', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'de'], ['title' => 'Der Hobbit']);
+                self::assertSame('The Hobbit', $this->json($this->call('show', ['type' => $type, 'key' => 'hobbit'], ['lang' => 'fr']))['data']['title']);
+            }
+            foreach (['The Hobbit', 'Der Hobbit'] as $title) {
+                $query = ['lang' => 'fr', 'search' => $title];
+                $files = array_column($this->json($this->call('index', ['type' => 'books'], $query))['data'], 'title');
+                $sql = array_column($this->json($this->call('index', ['type' => 'items'], $query))['data'], 'title');
+                self::assertSame($files, $sql, $title);
+                self::assertSame($title === 'The Hobbit' ? ['The Hobbit'] : [], $sql, $title);
+            }
+        } finally {
+            $config->set('system.languages.translations_fallback', true);
+            $config->set('system.languages.content_fallback', []);
+            Grav::instance()['language']->resetFallbackPageExtensions();
+        }
+    }
+
+    #[Test]
     public function export_writes_values_in_its_language_without_the_overlay(): void
     {
         $this->call('update', ['type' => 'books', 'key' => 'hobbit'], ['lang' => 'fr'], ['title' => 'Le Hobbit']);

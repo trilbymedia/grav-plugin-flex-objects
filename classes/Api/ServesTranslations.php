@@ -129,7 +129,7 @@ trait ServesTranslations
      */
     private function inLanguage(FlexObjectInterface $object, ?string $lang): FlexObjectInterface
     {
-        if (!$object instanceof FlexObject || !method_exists($object, 'getTranslation')) {
+        if (!$object instanceof FlexObject || !method_exists($object, 'withLanguage')) {
             return $object;
         }
         if ($lang === null) {
@@ -139,7 +139,8 @@ trait ServesTranslations
             return $object;
         }
 
-        return $object->getTranslationBase()->getTranslation($lang, true) ?? $object;
+        // With the site's fallback setting, as objects load in a language and as the database keeps their values.
+        return $object->withLanguage($lang);
     }
 
     /**
