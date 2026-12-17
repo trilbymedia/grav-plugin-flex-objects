@@ -1379,8 +1379,8 @@ class FlexObjectsPlugin extends Plugin
 
     /**
      * Permissions that open a directory's list: `<prefix>.list` for every group its blueprint declares, plus the
-     * old generic `admin.flex-object.list` when the directory uses a generated `flex.<type>` group. A directory
-     * without declared groups uses the rule core derives for it.
+     * generic `admin.flex-object.list` and `api.flex-object.list` when the directory has no groups of its own or a
+     * generated `flex.<type>` group.
      *
      * @return list<string>
      */
@@ -1390,13 +1390,7 @@ class FlexObjectsPlugin extends Plugin
         foreach (array_keys((array) ($directory->getConfig('admin.permissions') ?? [])) as $prefix) {
             $rules[] = $prefix . '.list';
         }
-        if ($rules === []) {
-            $rules[] = $directory->getAuthorizeRule('admin', 'list');
-        }
-        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', 'list') : null;
-        if ($legacy !== null) {
-            $rules[] = $legacy;
-        }
+        array_push($rules, ...DirectoryPermission::genericRules($directory, 'list'));
 
         return array_values(array_unique($rules));
     }

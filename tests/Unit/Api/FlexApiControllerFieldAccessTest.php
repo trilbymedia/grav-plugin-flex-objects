@@ -563,7 +563,14 @@ class FlexApiControllerFieldAccessTest extends TestCase
         self::assertTrue($allows->invoke($this->controller, $request, $derived, 'read'));
         $bare = $this->createMock(FlexDirectory::class);
         $bare->method('getConfig')->willReturnCallback(static fn (?string $key = null, $default = null) => $default);
+        $bare->method('getAuthorizeRule')->willReturnCallback(static fn (string $scope, string $action) => "{$scope}.flex-object.{$action}");
         self::assertTrue($allows->invoke($this->controller, $request, $bare, 'read'));
+
+        // The API counterpart, `api.flex-object`, reaches the same directories and no others.
+        $api = $this->request([], ['api.access', 'api.flex-object']);
+        self::assertFalse($allows->invoke($this->controller, $api, $this->directory, 'read'));
+        self::assertTrue($allows->invoke($this->controller, $api, $derived, 'read'));
+        self::assertTrue($allows->invoke($this->controller, $api, $bare, 'read'));
     }
 
     #[Test]

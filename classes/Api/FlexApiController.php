@@ -2801,17 +2801,18 @@ class FlexApiController extends AbstractApiController
      *
      * Blueprints may define both admin.* and api.* permissions — any registered
      * prefix grants the action (OR logic). A directory whose `flex.<type>` group
-     * was generated from a blueprint without `config.admin` also accepts the old
-     * generic `admin.flex-object.<action>` grant it was reached with before.
+     * was generated from a blueprint without `config.admin` also accepts the
+     * generic `admin.flex-object.<action>` and `api.flex-object.<action>` grants.
      */
     private function hasDirectoryPermission(FlexDirectory $directory, string $action, UserInterface $user): bool
     {
         $permissions = $directory->getConfig('admin.permissions');
         if (!$permissions) {
             // No blueprint-defined permissions: defer to core's authorization
-            // rules (admin.flex-object.<action>) rather than allowing access.
-            // Mirrors the gate used by directories() when listing directories.
-            return (bool) $directory->isAuthorized($action, 'admin', $user);
+            // rules (admin.flex-object.<action> or api.flex-object.<action>)
+            // rather than allowing access.
+            return (bool) $directory->isAuthorized($action, 'admin', $user)
+                || (bool) $directory->isAuthorized($action, 'api', $user);
         }
 
         $denied = false;
@@ -2828,9 +2829,13 @@ class FlexApiController extends AbstractApiController
             return false;
         }
 
-        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', $action) : null;
+        foreach (DirectoryPermission::genericRules($directory, $action) as $rule) {
+            if ($this->hasPermission($user, $rule)) {
+                return true;
+            }
+        }
 
-        return $legacy !== null && $this->hasPermission($user, $legacy);
+        return false;
     }
 
     /**
@@ -2848,8 +2853,8 @@ class FlexApiController extends AbstractApiController
      * is restricted to those scopes even on a super-admin account. The action is
      * allowed only if a scope permits at least one of the directory's candidate
      * permissions (`<prefix>.<action>` for each blueprint permission prefix, plus
-     * the generic `admin.flex-object.<action>` fallback used when a directory
-     * declares no permissions block). An empty or absent scope set (unscoped
+     * the generic `admin.flex-object.<action>` and `api.flex-object.<action>`
+     * grants for a directory without permissions or with a generated group). An empty or absent scope set (unscoped
      * keys, JWT, and session credentials) means full access, so this is a no-op.
      *
      * The scope-match logic mirrors AbstractApiController::scopesPermit(), which
@@ -2882,11 +2887,9 @@ class FlexApiController extends AbstractApiController
         foreach (($directory->getConfig('admin.permissions') ?? []) as $prefix => $config) {
             $candidates[] = $prefix . '.' . $action;
         }
-        // The generic grant only for a directory without permissions of its own or with a generated group, the
-        // ones it still opens; a directory that declares its permissions is never reached through it.
-        if ($candidates === [] || (method_exists($directory, 'getLegacyAuthorizeRule') && $directory->getLegacyAuthorizeRule('admin', $action) !== null)) {
-            $candidates[] = 'admin.flex-object.' . $action;
-        }
+        // The generic grants only for a directory without permissions of its own or with a generated group, the
+        // ones they still open; a directory that declares its permissions is never reached through them.
+        array_push($candidates, ...DirectoryPermission::genericRules($directory, $action));
 
         foreach ($candidates as $permission) {
             if ($this->scopesPermitPermission($scopes, $permission)) {
