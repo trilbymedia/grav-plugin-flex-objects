@@ -17,7 +17,7 @@ use function is_string;
 /**
  * The language keys of a collection's labels, with the plain text each one falls back to.
  *
- * Core's {@see FlexLabels} (Grav 2.2.46) derives the keys: `FLEX_<TYPE>.TITLE`, `FLEX_<TYPE>.FIELDS.<FIELD>.LABEL`
+ * Core's {@see FlexLabels} (Grav 2.2.47) derives the keys: `FLEX_<TYPE>.TITLE`, `FLEX_<TYPE>.FIELDS.<FIELD>.LABEL`
  * and so on. This class lists them for a directory, for the Translations section (`onApiTranslationSources`), and
  * works out which option values get a key. On an older Grav every key is null and labels behave as before.
  */

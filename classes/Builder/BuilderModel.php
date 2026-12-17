@@ -58,7 +58,7 @@ final class BuilderModel
 
     /**
      * Field types the builder edits, with the settings it edits for each. `translate` (one value per language, Grav
-     * 2.2.46) is offered on the text-like and choice types only: never on numbers, toggles, colors, relations or
+     * 2.2.47) is offered on the text-like and choice types only: never on numbers, toggles, colors, relations or
      * files, whose values are the same in every language.
      */
     public const PALETTE = [

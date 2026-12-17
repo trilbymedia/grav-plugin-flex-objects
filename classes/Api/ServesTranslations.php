@@ -65,7 +65,7 @@ trait ServesTranslations
     }
 
     /**
-     * The translate settings of a directory, or null when it isn't translatable (or core is older than 2.2.46).
+     * The translate settings of a directory, or null when it isn't translatable (or core is older than 2.2.47).
      */
     private function translateConfig(FlexDirectory $directory): ?FlexTranslateConfig
     {

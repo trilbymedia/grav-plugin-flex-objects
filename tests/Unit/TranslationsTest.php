@@ -30,7 +30,7 @@ use RocketTheme\Toolbox\Event\Event;
 require_once __DIR__ . '/../../cli/TranslationsCommand.php';
 
 /**
- * Translated content on the plugin's side (Grav 2.2.46 `translate: true` fields): the doctor's rules, the status
+ * Translated content on the plugin's side (Grav 2.2.47 `translate: true` fields): the doctor's rules, the status
  * counts and the orphaned overlay values `bin/plugin flex-objects translations` shows and prunes.
  *
  * Grav boots once over GRAV_ROOT with the cache off and the languages en, fr and de; every test gets a fresh `books`

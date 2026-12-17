@@ -2,7 +2,7 @@ name: Flex Objects
 slug: flex-objects
 type: plugin
 testing: false
-version: 2.0.1
+version: 2.1.0
 description: Flex Objects plugin allows you to manage Flex Objects in Grav Admin.
 icon: list-alt
 author:
@@ -17,7 +17,7 @@ compatibility:
   grav: ["2.0"]
 
 dependencies:
-  - { name: grav, version: ">=2.2.46" }
+  - { name: grav, version: ">=2.2.47" }
   - { name: form, version: ">=6.0.0" }
   - { name: api, version: ">=1.1.37" }
   - { name: admin2, version: ">=2.2.32", if_installed: true }

@@ -15,7 +15,7 @@ use Throwable;
 
 /**
  * `bin/plugin flex-objects translations <status|prune> <type> [--lang=xx] [--dry-run]`: translated content of a Flex
- * directory (`translate: true` fields, Grav 2.2.46).
+ * directory (`translate: true` fields, Grav 2.2.47).
  *
  * `status` counts, per language, the objects whose translation is complete, partial or missing. `prune` removes the
  * overlay values nothing reads any more (see {@see TranslationOverlays}): values of fields that are no longer
@@ -59,7 +59,7 @@ class TranslationsCommand extends ConsoleCommand
             return 1;
         }
         if (!method_exists($directory, 'getTranslateConfig')) {
-            $io->error('Translated content needs Grav 2.2.46 or later.');
+            $io->error('Translated content needs Grav 2.2.47 or later.');
 
             return 1;
         }

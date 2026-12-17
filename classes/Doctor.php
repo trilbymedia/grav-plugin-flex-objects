@@ -225,7 +225,7 @@ class Doctor
     }
 
     /**
-     * Label keys (`FLEX_<TYPE>.…`, Grav 2.2.46) that can't be told apart: two directory types that give the same
+     * Label keys (`FLEX_<TYPE>.…`, Grav 2.2.47) that can't be told apart: two directory types that give the same
      * `FLEX_<TYPE>` (`a-b` and `a_b`), and option values of one field that give no key or the same one. Those options
      * keep their plain label; the two directories share one set of translations.
      *

@@ -47,7 +47,7 @@ use function is_array;
 class FlexObjectsPlugin extends Plugin
 {
     /** @var string */
-    protected const MIN_GRAV_VERSION = '2.2.46';
+    protected const MIN_GRAV_VERSION = '2.2.47';
 
     /** @var string The first Admin2 with the relation picker; blueprints.yaml asks for it with `if_installed`. */
     protected const MIN_ADMIN2_VERSION = '2.2.32';
@@ -1235,7 +1235,7 @@ class FlexObjectsPlugin extends Plugin
         $flex = $this->grav['flex_objects'];
         $user = $event['user'] ?? null;
         $items = $event['items'] ?? [];
-        // The signed-in user's admin language chain (api 1.1.41+); null means the active site language.
+        // The signed-in user's admin language chain (api 1.1.42+); null means the active site language.
         $languages = is_array($event['languages'] ?? null) ? $event['languages'] : null;
 
         // Skip built-in types that already have dedicated admin-next UI

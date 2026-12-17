@@ -171,7 +171,7 @@ class Flex implements FlexInterface
     /**
      * Add an alternate language version of the page being rendered: written into its `<head>` as
      * `<link rel="alternate" hreflang="..." href="...">` once the page is rendered. The object view adds one per
-     * language a translated object is complete in (Grav 2.2.46).
+     * language a translated object is complete in (Grav 2.2.47).
      *
      * @param string $hreflang A language code, or `x-default`.
      * @param string $url An absolute URL.

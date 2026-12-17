@@ -13,7 +13,7 @@ use function is_array;
 use function is_string;
 
 /**
- * Translated content stored in Flex objects (`_translations.<lang>`, Grav 2.2.46), read straight from the storage
+ * Translated content stored in Flex objects (`_translations.<lang>`, Grav 2.2.47), read straight from the storage
  * rows: the counts `bin/plugin flex-objects translations status` shows, and the overlay values nothing reads any
  * more, which the doctor reports and `translations prune` removes.
  *

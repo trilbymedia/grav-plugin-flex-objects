@@ -290,7 +290,7 @@ abstract class AbstractController implements RequestHandlerInterface
 
     /**
      * The base object of a translated one. A frontend request in a language other than the source loads translated
-     * objects (Grav 2.2.46+), which save their own language's values only and can't be deleted: tasks that delete an
+     * objects (Grav 2.2.47+), which save their own language's values only and can't be deleted: tasks that delete an
      * object or change what every language shares (relations, media) work on the base object. Form edits stay on the
      * translated object, so they save that language's values.
      *

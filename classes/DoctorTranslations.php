@@ -18,7 +18,7 @@ use function is_array;
 use function is_string;
 
 /**
- * Doctor checks for translated content (`translate: true` fields, Grav 2.2.46): fields that can't hold one value per
+ * Doctor checks for translated content (`translate: true` fields, Grav 2.2.47): fields that can't hold one value per
  * language, the reserved `_translations` name, a source language the site doesn't support, a site with one language,
  * and overlay values nothing reads any more.
  *

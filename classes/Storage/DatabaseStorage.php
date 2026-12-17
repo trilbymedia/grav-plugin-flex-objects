@@ -49,7 +49,7 @@ use function strlen;
  *
  * Translated content (fields with `translate: true` on a site with more than one language): a translatable query field has its source values in rows with `lang = ''`, like every shared field, and one more set of rows per other site language holding the value after fallback; each object also gets the {@see QueryValues::COMPLETE_FIELD} list of the languages its translation is complete in. A query reads the rows of the language the directory loads its objects in ({@see getQueryLanguage()}), so after `$directory->setContentLanguage('fr')` a filter, search or sort on a translatable field compares French values, and everything else compares what it always did.
  *
- * The translation settings and the language come from the directory that created the storage, through the `translate_config` and `content_language` options core passes (Grav 2.2.46+, {@see FlexDirectory::getTranslateConfig()} and {@see FlexDirectory::getContentLanguage()}), read when first needed. An older core passes neither: then they come from the directory of the same type in Grav's `flex` service. {@see setTranslateConfig()} and {@see setQueryLanguage()} set them instead, for a storage used outside a directory.
+ * The translation settings and the language come from the directory that created the storage, through the `translate_config` and `content_language` options core passes (Grav 2.2.47+, {@see FlexDirectory::getTranslateConfig()} and {@see FlexDirectory::getContentLanguage()}), read when first needed. An older core passes neither: then they come from the directory of the same type in Grav's `flex` service. {@see setTranslateConfig()} and {@see setQueryLanguage()} set them instead, for a storage used outside a directory.
  */
 class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryableStorageInterface
 {
@@ -125,7 +125,7 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $db = $options['db'] ?? null;
         $this->db = $db instanceof FlexDb ? $db : null;
 
-        // The creating directory's translation settings and content language, from core 2.2.46 on.
+        // The creating directory's translation settings and content language, from core 2.2.47 on.
         $this->translateConfigOption = is_callable($options['translate_config'] ?? null) ? $options['translate_config'] : null;
         $this->contentLanguageOption = is_callable($options['content_language'] ?? null) ? $options['content_language'] : null;
     }
