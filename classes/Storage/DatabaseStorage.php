@@ -7,10 +7,12 @@ namespace Grav\Plugin\FlexObjects\Storage;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Utils;
+use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexIndex;
 use Grav\Framework\Flex\FlexRelation;
 use Grav\Framework\Flex\FlexStorageQuery;
 use Grav\Framework\Flex\FlexStorageResult;
+use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Storage\AbstractFilesystemStorage;
 use Grav\Plugin\FlexObjects\Database\FlexDb;
@@ -29,6 +31,7 @@ use function count;
 use function implode;
 use function in_array;
 use function is_array;
+use function is_callable;
 use function is_scalar;
 use function is_string;
 use function json_decode;
@@ -43,6 +46,10 @@ use function strlen;
  * Every SQL value is bound. The only identifiers are the validated table prefix plus fixed suffixes and fixed column names; field names are values (`field = ?`).
  *
  * The set of query and index fields comes from the blueprint, so it can change. {@see Reindexer} keeps the stored values in step: until a new field is backfilled it is neither a query field nor an index field, and callers fall back to loading objects, which is correct, only slower.
+ *
+ * Translated content (fields with `translate: true` on a site with more than one language): a translatable query field has its source values in rows with `lang = ''`, like every shared field, and one more set of rows per other site language holding the value after fallback; each object also gets the {@see QueryValues::COMPLETE_FIELD} list of the languages its translation is complete in. A query reads the rows of the language the directory loads its objects in ({@see getQueryLanguage()}), so after `$directory->setContentLanguage('fr')` a filter, search or sort on a translatable field compares French values, and everything else compares what it always did.
+ *
+ * The translation settings and the language come from the directory that created the storage, through the `translate_config` and `content_language` options core passes (Grav 2.2.47+, {@see FlexDirectory::getTranslateConfig()} and {@see FlexDirectory::getContentLanguage()}), read when first needed. An older core passes neither: then they come from the directory of the same type in Grav's `flex` service. {@see setTranslateConfig()} and {@see setQueryLanguage()} set them instead, for a storage used outside a directory.
  */
 class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryableStorageInterface
 {
@@ -73,9 +80,16 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     private ?string $queryRefusal = null;
     private int $queryCalls = 0;
     private int $existingKeysCalls = 0;
+    private ?FlexTranslateConfig $translateConfig = null;
+    /** @var (callable(): FlexTranslateConfig)|null The `translate_config` option: the creating directory's settings. */
+    private $translateConfigOption = null;
+    /** @var (callable(): string)|null The `content_language` option: the language the creating directory loads objects in. */
+    private $contentLanguageOption = null;
+    /** Set with {@see setQueryLanguage()}; null follows the directory. */
+    private ?string $queryLanguage = null;
 
     /**
-     * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder` (a `user-data://` path, like `index_file`), `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), and from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`. Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
+     * Options: `type` (required), `key`, `key_len`, `case_sensitive`, `media_folder` (a `user-data://` path, like `index_file`), `reindex_seconds` (how long a request may backfill new fields, default 2, 0 leaves it to `bin/plugin flex-objects db reindex`), `reindex_batch` (objects per backfill batch, default 500), from the core normaliser `fields`, `index_fields`, `index_relations`, `search_fields`, `list_fields`, and from `FlexDirectory::createStorage()` `translate_config` and `content_language` (callables). Tests may pass `db`, a {@see FlexDb}; otherwise the site's `flex_db` service is used.
      *
      * @param array<string, mixed> $options
      */
@@ -110,6 +124,10 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
 
         $db = $options['db'] ?? null;
         $this->db = $db instanceof FlexDb ? $db : null;
+
+        // The creating directory's translation settings and content language, from core 2.2.47 on.
+        $this->translateConfigOption = is_callable($options['translate_config'] ?? null) ? $options['translate_config'] : null;
+        $this->contentLanguageOption = is_callable($options['content_language'] ?? null) ? $options['content_language'] : null;
     }
 
     // ------------------------------------------------------------------ meta
@@ -156,17 +174,96 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         $this->conn();
         $ready = $this->reindexer()->readyFields();
 
-        return array_values(array_filter($this->queryFields, static fn (string $field): bool => isset($ready[$field]) && str_contains($ready[$field], 'q')));
+        return array_values(array_filter($this->getDeclaredQueryFields(), static fn (string $field): bool => isset($ready[$field]) && str_contains($ready[$field], 'q')));
     }
 
     /**
-     * Query fields as the blueprint asks for them, ready or not.
+     * Query fields as the blueprint asks for them, ready or not, with {@see QueryValues::COMPLETE_FIELD} in a translatable directory.
      *
      * @return list<string>
      */
     public function getDeclaredQueryFields(): array
     {
-        return $this->queryFields;
+        if (!$this->getTranslateConfig()->isEnabled()) {
+            return $this->queryFields;
+        }
+
+        return [...$this->queryFields, QueryValues::COMPLETE_FIELD];
+    }
+
+    /**
+     * The query fields that hold one value per language: the translatable ones, in a translatable directory.
+     *
+     * @return list<string>
+     */
+    public function getTranslatedQueryFields(): array
+    {
+        return QueryValues::translatedFields($this->queryFields, $this->getTranslateConfig());
+    }
+
+    /**
+     * How the directory translates its content: from {@see setTranslateConfig()}, else from the directory that created the storage (the `translate_config` option), else from the directory of this type in Grav's `flex` service; not translatable when there is none.
+     */
+    public function getTranslateConfig(): FlexTranslateConfig
+    {
+        if (null !== $this->translateConfig) {
+            return $this->translateConfig;
+        }
+
+        if (null !== $this->translateConfigOption) {
+            $config = ($this->translateConfigOption)();
+            if ($config instanceof FlexTranslateConfig) {
+                return $this->translateConfig = $config;
+            }
+        }
+
+        $directory = $this->directory();
+        if (null === $directory) {
+            return FlexTranslateConfig::disabled();
+        }
+
+        return $this->translateConfig = $directory->getTranslateConfig();
+    }
+
+    /**
+     * Use these translation settings instead of the directory's (null: the directory's again).
+     */
+    public function setTranslateConfig(?FlexTranslateConfig $config): void
+    {
+        $this->translateConfig = $config;
+        // The rows and the field signatures depend on it: check the stored values again on next use.
+        $this->reindexer = null;
+        $this->ready = false;
+    }
+
+    /**
+     * The language queries read translatable fields in: '' for the source language (and in a directory that isn't translatable), else a supported language. The directory's content language ({@see FlexDirectory::getContentLanguage()}) unless {@see setQueryLanguage()} set one.
+     */
+    public function getQueryLanguage(): string
+    {
+        $config = $this->getTranslateConfig();
+        if (!$config->isEnabled()) {
+            return '';
+        }
+
+        $lang = $this->queryLanguage;
+        if (null === $lang) {
+            try {
+                $lang = null !== $this->contentLanguageOption ? ($this->contentLanguageOption)() : $this->directory()?->getContentLanguage();
+            } catch (\Throwable) {
+                $lang = null;
+            }
+        }
+
+        return is_string($lang) && $lang !== '' && $lang !== $config->getSource() && $config->isSupported($lang) ? $lang : '';
+    }
+
+    /**
+     * Read translatable fields in this language from now on (null: follow the directory's content language again).
+     */
+    public function setQueryLanguage(?string $lang): void
+    {
+        $this->queryLanguage = $lang;
     }
 
     /**
@@ -178,15 +275,22 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
     }
 
     /**
-     * Every field the values and the index entries are written for, with what it is: `q` query field, `b` compared as a boolean, `r` its values read as relation keys, `i` index field, `r0`/`r1` single or multiple relation, `k` the row of the object's own key; each prefixed with the {@see QueryValues::VERSION}. A field whose description changes is rebuilt.
+     * Every field the values and the index entries are written for, with what it is: `q` query field, `b` compared as a boolean, `r` its values read as relation keys, `t` one value per language, `c` the list of complete translations, `i` index field, `r0`/`r1` single or multiple relation, `k` the row of the object's own key; each prefixed with the {@see QueryValues::VERSION}. `t` and `c` carry a hash of the source language, the translatable fields, the site languages and their fallback, since the rows depend on all of them. A field whose description changes is rebuilt.
      *
      * @return array<string, string>
      */
     public function getFieldSignatures(): array
     {
+        $translate = $this->getTranslateConfig();
+        $translated = $this->getTranslatedQueryFields();
+        $languages = $translate->isEnabled() ? self::translationHash($translate) : '';
+
         $list = [];
         foreach ($this->queryFields as $field) {
-            $list[$field] = 'q' . (in_array($field, $this->booleanFields, true) ? 'b' : '') . (isset($this->indexRelations[$field]) ? 'r' : '');
+            $list[$field] = 'q' . (in_array($field, $this->booleanFields, true) ? 'b' : '') . (isset($this->indexRelations[$field]) ? 'r' : '') . (in_array($field, $translated, true) ? 't' . $languages : '');
+        }
+        if ($translate->isEnabled()) {
+            $list[QueryValues::COMPLETE_FIELD] = 'qc' . $languages;
         }
         foreach ($this->indexFields as $field) {
             $list[$field] = ($list[$field] ?? '') . 'i' . (isset($this->indexRelations[$field]) ? ($this->indexRelations[$field] ? 'r1' : 'r0') : '');
@@ -200,6 +304,42 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         ksort($list, SORT_STRING);
 
         return $list;
+    }
+
+    /**
+     * What the translated rows depend on: the source language, the translatable fields, and each site language with the languages it falls back to.
+     */
+    private static function translationHash(FlexTranslateConfig $config): string
+    {
+        $languages = $config->getLanguages();
+        sort($languages, SORT_STRING);
+        $chains = [];
+        foreach ($languages as $lang) {
+            $chains[$lang] = $config->getChain($lang);
+        }
+        $fields = $config->getFields();
+        sort($fields, SORT_STRING);
+
+        return substr(sha1((string)json_encode([$config->getSource(), $fields, $chains])), 0, 12);
+    }
+
+    /**
+     * The directory of this type in Grav's `flex` service, if there is one: where the translation settings and language come from when core passed no options. Never boots Grav for it: a storage built outside a running site (a script, a test) has no directory to ask.
+     */
+    private function directory(): ?FlexDirectory
+    {
+        try {
+            $grav = (new \ReflectionProperty(Grav::class, 'instance'))->getValue();
+            if (!$grav instanceof Grav) {
+                return null;
+            }
+            $flex = isset($grav['flex']) ? $grav['flex'] : null;
+            $directory = is_object($flex) && method_exists($flex, 'getDirectory') ? $flex->getDirectory($this->type) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $directory instanceof FlexDirectory ? $directory : null;
     }
 
     public function getStorageId(): string
@@ -254,6 +394,8 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
             isset($ready[QueryValues::KEY_FIELD]),
             array_map('boolval', $this->indexRelations),
             max(100, $c->dialect()->maxBindParameters($c->pdo()) - 10),
+            $this->getTranslatedQueryFields(),
+            $this->getQueryLanguage(),
         );
 
         $compiled = $compiler->compile($query);
@@ -644,7 +786,13 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
         }
 
         $rows = [];
-        foreach ([...QueryValues::rows($values, $this->queryFields, $this->booleanFields), QueryValues::keyRow($key)] as $row) {
+        $all = [...QueryValues::rows($values, $this->queryFields, $this->booleanFields), QueryValues::keyRow($key)];
+        foreach ($all as $i => $row) {
+            $all[$i] = QueryValues::withLanguage($row, '');
+        }
+        // Translated values, and the languages whose translation is complete: nothing when the directory isn't translatable.
+        $all = [...$all, ...QueryValues::languageRows($values, $this->queryFields, $this->booleanFields, $this->getTranslateConfig())];
+        foreach ($all as $row) {
             // Numbers as exact text: a bound float would keep only 14 digits.
             $row['val_n'] = QueryValues::numberText($row['val_n']);
             $row['sort_n'] = QueryValues::numberText($row['sort_n']);
@@ -977,7 +1125,7 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
                 $resolved = $locator->findResource($folder, true, true);
                 $folder = is_string($resolved) && $resolved !== '' ? $resolved : $folder;
             } elseif (!str_starts_with($folder, '/') && !preg_match('#^[A-Za-z]:[\\\\/]#', $folder)) {
-                $folder = rtrim(GRAV_ROOT, '/') . '/' . $folder;
+                $folder = rtrim(GRAV_WEBROOT, '/') . '/' . $folder;
             }
             $this->mediaBase = rtrim($folder, '/');
         }

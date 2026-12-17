@@ -27,6 +27,7 @@ use Grav\Plugin\Api\PermissionResolver;
 use Grav\Plugin\FlexObjects\Api\DirectoryPermission;
 use Grav\Plugin\FlexObjects\Controllers\ObjectController;
 use Grav\Plugin\FlexObjects\Database\FlexDb;
+use Grav\Plugin\FlexObjects\DirectoryLabels;
 use Grav\Plugin\FlexObjects\FlexFormAuthorizer;
 use Grav\Plugin\FlexObjects\FlexFormFactory;
 use Grav\Plugin\FlexObjects\Migration\MigrationState;
@@ -46,7 +47,7 @@ use function is_array;
 class FlexObjectsPlugin extends Plugin
 {
     /** @var string */
-    protected const MIN_GRAV_VERSION = '2.2.43';
+    protected const MIN_GRAV_VERSION = '2.2.47';
 
     /** @var string The first Admin2 with the relation picker; blueprints.yaml asks for it with `if_installed`. */
     protected const MIN_ADMIN2_VERSION = '2.2.32';
@@ -134,6 +135,9 @@ class FlexObjectsPlugin extends Plugin
             ],
             'onApiBlueprintResolved' => [
                 ['onApiBlueprintResolved', 0]
+            ],
+            'onApiTranslationSources' => [
+                ['onApiTranslationSources', 0]
             ],
             'onShortcodeHandlers' => [
                 ['onShortcodeHandlers', 0]
@@ -273,8 +277,35 @@ class FlexObjectsPlugin extends Plugin
                 'onPageTask' => [
                     ['onPageTask', -10]
                 ],
+                'onOutputGenerated' => [
+                    ['onOutputGenerated', 0]
+                ],
             ]);
         }
+    }
+
+    /**
+     * [onOutputGenerated] Write the alternate language links the object view collected into the page's `<head>`:
+     * Assets would turn this site's absolute URLs into relative ones, and search engines want them absolute.
+     */
+    public function onOutputGenerated(Event $event): void
+    {
+        $flex = $this->grav['flex_objects'] ?? null;
+        $output = $event['output'] ?? null;
+        if (!$flex instanceof Flex || !is_string($output) || !method_exists($flex, 'getAlternateLinks')) {
+            return;
+        }
+        $links = $flex->getAlternateLinks();
+        $pos = $links ? stripos($output, '</head>') : false;
+        if ($pos === false) {
+            return;
+        }
+
+        $html = '';
+        foreach ($links as $hreflang => $url) {
+            $html .= '<link rel="alternate" hreflang="' . htmlspecialchars((string) $hreflang, ENT_QUOTES) . '" href="' . htmlspecialchars($url, ENT_QUOTES) . '">' . "\n";
+        }
+        $event['output'] = substr($output, 0, $pos) . $html . substr($output, $pos);
     }
 
     /**
@@ -872,6 +903,8 @@ class FlexObjectsPlugin extends Plugin
         $routes->get('/flex-objects/{type}/{key}/related/{name}', [$controller, 'related']);
         // What deleting an object would change (blocked, cleared, also deleted), for the delete confirmation.
         $routes->get('/flex-objects/{type}/{key}/references', [$controller, 'references']);
+        // Remove one translation of an object (a route of its own, so a lost query string never deletes the object).
+        $routes->delete('/flex-objects/{type}/{key}/translations/{lang}', [$controller, 'deleteTranslation']);
 
         // Object media — stored alongside the object file in folder-based
         // directories (e.g. user-data://flex-objects/contacts/{id}).
@@ -881,6 +914,31 @@ class FlexObjectsPlugin extends Plugin
 
         // Blueprint endpoint
         $routes->get('/blueprints/flex-objects/{type}', [$blueprintController, 'flexBlueprint']);
+    }
+
+    /**
+     * Add every enabled collection's plain-text labels to the Translations section, under this plugin, with one
+     * namespace (`FLEX_<TYPE>`) per collection. The strings are built only when the API's cached index is stale.
+     */
+    public function onApiTranslationSources(Event $event): void
+    {
+        if (!DirectoryLabels::available() || !isset($this->grav['flex_objects'])) {
+            return;
+        }
+
+        /** @var Flex $flex */
+        $flex = $this->grav['flex_objects'];
+        $directories = $flex->getDirectories();
+        $language = DirectoryLabels::sourceLanguage($this->grav['language'] ?? null);
+
+        $list = $event['contributions'] ?? [];
+        $list[] = [
+            'provider' => 'plugin:' . $this->name,
+            'fingerprint' => DirectoryLabels::fingerprint($directories, $language, $this->grav['locator']),
+            // Each collection under the language its labels are written in (`translate.source`, else the default).
+            'strings' => static fn (): array => DirectoryLabels::stringsByLanguage($directories, $language),
+        ];
+        $event['contributions'] = $list;
     }
 
     /**
@@ -1147,6 +1205,24 @@ class FlexObjectsPlugin extends Plugin
     }
 
     /**
+     * A directory's sidebar label: a language key stays as it is (SidebarController translates it), plain text is
+     * looked up under `FLEX_<TYPE>.TITLE` in the admin language first.
+     *
+     * @param mixed $menuTitle
+     * @param string[]|null $languages
+     */
+    private function sidebarTitle(FlexDirectory $directory, $menuTitle, ?array $languages): string
+    {
+        if (!is_string($menuTitle) || $menuTitle === '') {
+            return method_exists($directory, 'getTranslatedTitle') ? $directory->getTranslatedTitle($languages) : $directory->getTitle();
+        }
+
+        $key = DirectoryLabels::isKey($menuTitle) ? null : DirectoryLabels::titleKey($directory->getFlexType());
+
+        return $key !== null ? \Grav\Framework\Flex\FlexLabels::resolve($key, $menuTitle, $languages) : $menuTitle;
+    }
+
+    /**
      * Register sidebar items for admin-next.
      */
     public function onApiSidebarItems(Event $event): void
@@ -1159,6 +1235,8 @@ class FlexObjectsPlugin extends Plugin
         $flex = $this->grav['flex_objects'];
         $user = $event['user'] ?? null;
         $items = $event['items'] ?? [];
+        // The signed-in user's admin language chain (api 1.1.42+); null means the active site language.
+        $languages = is_array($event['languages'] ?? null) ? $event['languages'] : null;
 
         // Skip built-in types that already have dedicated admin-next UI
         $builtIn = ['pages', 'user-accounts', 'user-groups'];
@@ -1252,7 +1330,7 @@ class FlexObjectsPlugin extends Plugin
                 // Fall back to the directory's own title/icon when the blueprint
                 // doesn't define an admin.menu block (issue #209). This mirrors
                 // admin-classic, which lists every enabled directory regardless.
-                $rawLabel = $menuItem['title'] ?? $directory->getTitle();
+                $rawLabel = $this->sidebarTitle($directory, $menuItem['title'] ?? null, $languages);
                 $rawIcon = $menuItem['icon'] ?? $directory->getConfig('icon') ?? 'fa-database';
             } catch (\Throwable $e) {
                 // Broken blueprint: left out of the sidebar, reported by the doctor.
@@ -1301,8 +1379,8 @@ class FlexObjectsPlugin extends Plugin
 
     /**
      * Permissions that open a directory's list: `<prefix>.list` for every group its blueprint declares, plus the
-     * old generic `admin.flex-object.list` when the directory uses a generated `flex.<type>` group. A directory
-     * without declared groups uses the rule core derives for it.
+     * generic `admin.flex-object.list` and `api.flex-object.list` when the directory has no groups of its own or a
+     * generated `flex.<type>` group.
      *
      * @return list<string>
      */
@@ -1312,13 +1390,7 @@ class FlexObjectsPlugin extends Plugin
         foreach (array_keys((array) ($directory->getConfig('admin.permissions') ?? [])) as $prefix) {
             $rules[] = $prefix . '.list';
         }
-        if ($rules === []) {
-            $rules[] = $directory->getAuthorizeRule('admin', 'list');
-        }
-        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', 'list') : null;
-        if ($legacy !== null) {
-            $rules[] = $legacy;
-        }
+        array_push($rules, ...DirectoryPermission::genericRules($directory, 'list'));
 
         return array_values(array_unique($rules));
     }

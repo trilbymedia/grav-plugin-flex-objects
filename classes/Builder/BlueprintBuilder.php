@@ -297,6 +297,24 @@ final class BlueprintBuilder
                     $model['fields'][$i] = $locked[$field['name']];
                 }
             }
+
+            // A client from before translatable fields sends no `translate`: the file's settings stay as they are.
+            if (!array_key_exists('translate', $input)) {
+                $model['translate'] = $current['translate'];
+            }
+            $before = array_column($current['fields'], null, 'name');
+            foreach ($model['fields'] as $i => $field) {
+                $name = (string) $field['name'];
+                if (!$field['locked'] && $field['translate'] === null && !array_key_exists('translate', (array) $field['extra']) && isset($before[$name]) && !$before[$name]['locked']) {
+                    $model['fields'][$i]['translate'] = $before[$name]['translate'] ?? false;
+                }
+            }
+        }
+
+        // The first translatable field names the source language (the site's default), so changing the site's default
+        // language later doesn't relabel the data already stored.
+        if (self::hasTranslatable($model, $media) && ($model['translate']['source'] ?? null) === null && !array_key_exists('translate', (array) $model['extra'])) {
+            $model['translate'] = ['source' => $this->site->defaultLanguage()];
         }
 
         $names = $current !== null ? BuilderModel::fieldNames($current) : ['names' => [], 'locked' => []];
@@ -328,8 +346,12 @@ final class BlueprintBuilder
         $yaml = Yaml::dump($blueprint, 10, 2);
 
         $doctor = [];
+        $flagged = [];
         foreach ($errors as $error) {
             $doctor[] = self::problem($error['code'], $error['message'], $error['field'] ?? null);
+            if ($error['code'] === 'translate' && isset($error['field'])) {
+                $flagged[$error['field']] = true;
+            }
         }
 
         // The doctor builds the storage, so it only runs for a type that is safe in a path, and loads the
@@ -339,6 +361,10 @@ final class BlueprintBuilder
             try {
                 $parsed = Yaml::parse($yaml);
                 foreach ($this->site->doctor()->checkBlueprintArray($type, is_array($parsed) ? $parsed : [], $file, $this->site->siteConfig($type)) as $item) {
+                    // The model checks already named this field's translation problem.
+                    if (($item['code'] ?? null) === 'translate' && isset($flagged[$item['field'] ?? ''])) {
+                        continue;
+                    }
                     $doctor[] = $item;
                 }
             } catch (Throwable $e) {
@@ -352,6 +378,22 @@ final class BlueprintBuilder
             'doctor' => $doctor,
             'warnings' => $this->warnings($type, $model, $current, $found),
         ];
+    }
+
+    /**
+     * Whether a field of the model is translatable (and the builder offers `translate` on its type).
+     *
+     * @param array<string, mixed> $model
+     */
+    private static function hasTranslatable(array $model, bool $media): bool
+    {
+        foreach ($model['fields'] as $field) {
+            if (!$field['locked'] && ($field['translate'] ?? null) === true && in_array('translate', BuilderModel::props((string) $field['type'], $media) ?? [], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -389,7 +431,7 @@ final class BlueprintBuilder
             }
 
             if (($current['storage'] ?? null) === 'database' && self::queryFields($before) !== self::queryFields($fields)) {
-                $warnings[] = ['code' => 'query_values', 'message' => "Changing which fields are listed, searched, filtered or indexed rebuilds the query values of {$type}. Large collections finish it with `bin/plugin flex-objects db reindex {$type}`."];
+                $warnings[] = ['code' => 'query_values', 'message' => "Changing which fields are listed, searched, filtered, indexed or translated rebuilds the query values of {$type}. Large collections finish it with `bin/plugin flex-objects db reindex {$type}`."];
             }
 
             if (self::hasComments((string) ($found['raw'] ?? ''))) {
@@ -422,7 +464,7 @@ final class BlueprintBuilder
     {
         $list = [];
         foreach ($fields as $name => $field) {
-            $list[$name] = [$field['type'], $field['index'], $field['search'], $field['list'] !== false, $field['filter'], $field['relation']['multiple'] ?? null, $field['locked']];
+            $list[$name] = [$field['type'], $field['index'], $field['search'], $field['list'] !== false, $field['filter'], $field['relation']['multiple'] ?? null, $field['locked'], $field['translate'] ?? false];
         }
         ksort($list);
 

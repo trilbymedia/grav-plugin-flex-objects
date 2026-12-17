@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Api;
 
 use Grav\Framework\Flex\FlexDirectoryConfig;
+use Grav\Plugin\FlexObjects\DirectoryLabels;
 use function in_array;
 use function is_array;
 use function is_string;
@@ -60,8 +61,9 @@ final class DirectoryFields
      * @param callable(string): ?array<string, mixed> $resolved Returns the initialised schema item for a name (resolved
      *                                                         dynamic options), or null.
      * @param array<string, mixed> $listFields `admin.list.fields`.
-     * @param callable(string): string $translate
-     * @param callable(mixed): ?array<string, string> $options Normalises a field's options into a value => label map.
+     * @param callable(string, string): string $translate Gets the label and the field name.
+     * @param callable(mixed, string): ?array<string, string> $options Normalises a field's options into a value => label
+     *                                                              map; gets the options and the field name.
      * @return list<array<string, mixed>>
      */
     public static function describe(array $fields, callable $resolved, array $listFields, callable $translate, callable $options): array
@@ -76,11 +78,11 @@ final class DirectoryFields
             }
 
             $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
-            $optionMap = $options($field['options'] ?? null);
+            $optionMap = $options($field['options'] ?? null, $name);
 
             $entry = [
                 'name' => $name,
-                'label' => $translate(is_string($field['label'] ?? null) && $field['label'] !== '' ? $field['label'] : self::humanize($name)),
+                'label' => $translate(is_string($field['label'] ?? null) && $field['label'] !== '' ? $field['label'] : self::humanize($name), $name),
                 'type' => $type,
             ];
             if ($optionMap !== null) {
@@ -141,9 +143,6 @@ final class DirectoryFields
 
     private static function humanize(string $name): string
     {
-        $last = strrchr($name, '.');
-        $base = $last !== false ? substr($last, 1) : $name;
-
-        return ucfirst(str_replace(['_', '-'], ' ', $base));
+        return DirectoryLabels::humanize($name);
     }
 }

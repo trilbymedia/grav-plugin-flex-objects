@@ -4,13 +4,15 @@ actions:
     type: access
     label: Flex Directories
 
-  admin.flex-objects:
-    type: crudl
-    label: Flex Objects
+  # Generic grants for every collection without permissions of its own or with a generated `flex.<type>` group.
+  # A collection's own rule wins when it is set, so an explicit deny there stays a deny.
+  admin.flex-object:
+    type: crudpl
+    label: Flex Objects (collections without their own permissions)
 
-  api.flex-objects:
-    type: crudl
-    label: Flex Objects API
+  api.flex-object:
+    type: crudpl
+    label: Flex Objects API (collections without their own permissions)
 
 types:
   crudpl:

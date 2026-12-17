@@ -23,6 +23,9 @@ use function is_string;
  *     or an `array: true` field) matches any one part or none, so `connections.*.api_key` blocks
  *     `connections.0.api_key` and `connections.api_key`. Blocked paths are never filtered, sorted, picked or
  *     returned, and every array that is returned is stripped with the same matcher, one stored key per part.
+ *  3. The translation overlay (`_translations`, see core's `FlexTranslateConfig`) is never returned as it is stored
+ *     nor written as a whole (or one language as a whole), and a path inside it, `_translations.<lang>.<path>`, gets
+ *     every decision `<path>` gets, for reading and writing.
  *
  * `validate.ignore` (from `flex-ignore@`, `scope@` and the like) is about saving, not reading, so it blocks nothing.
  * The paths are named the way core's BlueprintSchema names them, plus the names Admin2 stores inside list entries.
@@ -52,6 +55,9 @@ final class FieldAccess
 
     /** Field types that only group or decorate other fields and store nothing of their own. */
     private const FORM_TYPES = ['tabs', 'tab', 'section', 'fieldset', 'columns', 'column', 'conditional', 'element', 'spacer', 'display', 'separator', 'divider'];
+
+    /** The reserved key of the translation overlay in stored data (core's `FlexTranslateConfig::KEY`). */
+    public const OVERLAY = '_translations';
 
     /** Names that are always readable, whatever else can not be: the object key. */
     private const KEY_NAMES = ['key', 'id'];
@@ -255,6 +261,11 @@ final class FieldAccess
                 return true;
             }
         }
+        // The translation overlay is never returned as stored: a client reads one language at a time with `?lang=`.
+        if ($parts === [self::OVERLAY]) {
+            return true;
+        }
+        $parts = self::fieldParts($parts);
         foreach ($this->blocked as $pattern) {
             if (self::covers(explode('.', strtolower($pattern)), $parts)) {
                 return true;
@@ -262,6 +273,23 @@ final class FieldAccess
         }
 
         return false;
+    }
+
+    /**
+     * The field a path names: a path inside the translation overlay (`_translations.<lang>.<path>`) names `<path>`,
+     * so every decision about a field is the same decision about its translated values. The overlay itself and a
+     * language's whole overlay name no field (an empty list, which no pattern covers).
+     *
+     * @param list<string> $parts Lower-case parts.
+     * @return list<string>
+     */
+    private static function fieldParts(array $parts): array
+    {
+        if (($parts[0] ?? null) !== self::OVERLAY) {
+            return $parts;
+        }
+
+        return array_slice($parts, 2);
     }
 
     /**
@@ -619,7 +647,11 @@ final class FieldAccess
         if ($this->blind) {
             return true;
         }
-        $parts = array_map('strtolower', $parts);
+        $parts = self::fieldParts(array_map('strtolower', $parts));
+        if ($parts === []) {
+            // The overlay, or a language's whole overlay: the server writes it, one field at a time, never a client.
+            return true;
+        }
         foreach ($this->writeBlocked as $pattern) {
             if (self::covers(explode('.', strtolower($pattern)), $parts)) {
                 return true;

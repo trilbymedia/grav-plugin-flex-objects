@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Grav\Plugin\FlexObjects\Storage;
 
 use Grav\Common\Utils;
+use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Plugin\FlexObjects\Api\DirectoryFields;
 use Grav\Plugin\FlexObjects\Api\FieldAccess;
 use Grav\Plugin\FlexObjects\Api\ListFilters;
@@ -29,7 +30,7 @@ use function strlen;
 final class QueryValues
 {
     /** Bump when the rows computed for the same data change, so every directory rebuilds its values. */
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     /** Field name of the row every object gets for its own key: `key` is never a data query field (see {@see KEY_NAMES}). */
     public const KEY_FIELD = 'key';
@@ -37,8 +38,11 @@ final class QueryValues
     /** Longest `val_t` and `sort_s`, in bytes: the `VARCHAR(191)` columns. */
     public const TEXT_MAX = 191;
 
-    /** Columns of a values row besides `type` and `obj_key`, in table order. */
-    public const COLUMNS = ['field', 'pos', 'val_t', 'val_b', 'val_n', 'val_l', 'sort_rank', 'sort_n', 'sort_s'];
+    /** Columns of a values row besides `type` and `obj_key`, in table order. A row without `lang` has `lang = ''`. */
+    public const COLUMNS = ['field', 'lang', 'pos', 'val_t', 'val_b', 'val_n', 'val_l', 'sort_rank', 'sort_n', 'sort_s'];
+
+    /** Field name of the synthetic list a translatable directory writes for each object: one item per language whose translation is complete. */
+    public const COMPLETE_FIELD = '__complete';
 
     /** Names that mean the object key or its storage timestamp, which live in the objects row. */
     public const KEY_NAMES = ['key', 'id', 'storage_key', 'storage_timestamp', 'flex_key'];
@@ -89,6 +93,67 @@ final class QueryValues
         }
 
         return $rows;
+    }
+
+    /**
+     * The rows a translatable directory writes on top of {@see rows()} (which hold the shared fields and the source language, `lang = ''`): for every translatable query field one set of rows per other site language, holding the value that language shows after fallback (so SQL never follows the fallback chain itself), and the {@see COMPLETE_FIELD} list, `lang = ''`.
+     *
+     * Nothing when the directory isn't translatable, so a directory without `translate: true` fields, or a site with one language, keeps exactly the rows it had.
+     *
+     * @param array<string, mixed> $data the stored row, as it reads back from the storage
+     * @param list<string> $queryFields dotted field names
+     * @param list<string> $booleanFields
+     * @return list<array{field: string, lang: string, pos: int, val_t: ?string, val_b: ?int, val_n: ?float, val_l: ?string, sort_rank: int, sort_n: ?float, sort_s: ?string}>
+     */
+    public static function languageRows(array $data, array $queryFields, array $booleanFields, FlexTranslateConfig $translate): array
+    {
+        if (!$translate->isEnabled()) {
+            return [];
+        }
+
+        $rows = [];
+        $fields = self::translatedFields($queryFields, $translate);
+        if ($fields) {
+            foreach ($translate->getTargetLanguages() as $lang) {
+                // The values this language shows, in the nesting of the stored data, so they read as the source values do.
+                $values = [];
+                foreach ($translate->resolveValues($data, $lang) as $field => $value) {
+                    if (in_array((string)$field, $fields, true)) {
+                        FlexTranslateConfig::setPath($values, (string)$field, $value);
+                    }
+                }
+                foreach (self::rows($values, $fields, array_values(array_intersect($booleanFields, $fields))) as $row) {
+                    $rows[] = self::withLanguage($row, $lang);
+                }
+            }
+        }
+
+        $complete = [];
+        foreach ($translate->getStatus($data) as $lang => $status) {
+            if ($status === FlexTranslateConfig::COMPLETE) {
+                $complete[] = (string)$lang;
+            }
+        }
+        foreach (self::rows([self::COMPLETE_FIELD => $complete], [self::COMPLETE_FIELD], []) as $row) {
+            $rows[] = self::withLanguage($row, '');
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The query fields that hold one value per language.
+     *
+     * @param list<string> $queryFields
+     * @return list<string>
+     */
+    public static function translatedFields(array $queryFields, FlexTranslateConfig $translate): array
+    {
+        if (!$translate->isEnabled()) {
+            return [];
+        }
+
+        return array_values(array_filter($queryFields, static fn (string $field): bool => $translate->isField($field)));
     }
 
     /**
@@ -323,6 +388,22 @@ final class QueryValues
         $type = $fields[$name]['type'] ?? 'text';
 
         return is_string($type) ? $type : null;
+    }
+
+    /**
+     * A row of {@see rows()} with its language, in {@see COLUMNS} order.
+     *
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    public static function withLanguage(array $row, string $lang): array
+    {
+        $out = [];
+        foreach (self::COLUMNS as $column) {
+            $out[$column] = $column === 'lang' ? $lang : ($row[$column] ?? null);
+        }
+
+        return $out;
     }
 
     /**

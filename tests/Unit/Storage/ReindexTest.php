@@ -86,7 +86,13 @@ class ReindexTest extends StorageTestCase
     private function snapshot(): array
     {
         $db = $this->flexDb();
-        $values = $db->connection()->fetchAll("SELECT * FROM {$db->table('values')} WHERE type = ? ORDER BY obj_key, field, pos", ['things']);
+        $values = $db->connection()->fetchAll("SELECT * FROM {$db->table('values')} WHERE type = ? ORDER BY obj_key, field, lang, pos", ['things']);
+        foreach ($values as $i => $row) {
+            // Every key `a` to `e` reads as a time (a military time zone, so "now"): its number form is the second the row was written, which differs between two writes that cross a second.
+            if ($row['field'] === 'key' && in_array($row['obj_key'], ['a', 'b', 'c', 'd', 'e'], true)) {
+                $values[$i]['val_n'] = null;
+            }
+        }
         $index = $db->connection()->fetchAll("SELECT obj_key, index_json FROM {$db->table('objects')} WHERE type = ? ORDER BY obj_key", ['things']);
 
         return [...$values, ...$index];

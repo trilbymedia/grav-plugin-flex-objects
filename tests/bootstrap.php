@@ -63,6 +63,10 @@ require_once $gravRoot . '/vendor/autoload.php';
 if (!defined('GRAV_ROOT')) {
     define('GRAV_ROOT', $gravRoot);
 }
+// Core's default: the public folder is the install folder unless a site splits them.
+if (!defined('GRAV_WEBROOT')) {
+    define('GRAV_WEBROOT', GRAV_ROOT);
+}
 
 // 3. The API plugin's autoloader (FlexApiController's parent + trait live there).
 $apiAutoloadCandidates = array_filter([

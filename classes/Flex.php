@@ -30,6 +30,8 @@ class Flex implements FlexInterface
     protected $adminMenu;
     /** @var array */
     protected $managed;
+    /** @var array<string, string> Alternate URLs of the page being rendered, by `hreflang`. */
+    protected $alternates = [];
 
     /**
      * @param bool $newToOld
@@ -164,6 +166,30 @@ class Flex implements FlexInterface
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * Add an alternate language version of the page being rendered: written into its `<head>` as
+     * `<link rel="alternate" hreflang="..." href="...">` once the page is rendered. The object view adds one per
+     * language a translated object is complete in (Grav 2.2.47).
+     *
+     * @param string $hreflang A language code, or `x-default`.
+     * @param string $url An absolute URL.
+     * @return void
+     */
+    public function addAlternateLink(string $hreflang, string $url): void
+    {
+        if (preg_match('/^(x-default|[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})?)$/D', $hreflang) && preg_match('#^https?://#i', $url)) {
+            $this->alternates[$hreflang] = $url;
+        }
+    }
+
+    /**
+     * @return array<string, string> Alternate URLs by `hreflang`, see {@see addAlternateLink()}.
+     */
+    public function getAlternateLinks(): array
+    {
+        return $this->alternates;
     }
 
     /**

@@ -1,3 +1,24 @@
+# v2.1.0
+## 12/17/2026
+
+1. [](#new)
+    * Collection labels can be translated in Admin2's Translations section: each collection is listed under Flex Objects with its title, description, field labels, help, placeholders, option labels, list column labels and the titles of its editor sections, tabs and fieldsets. A translation saved there shows in the Admin2 sidebar, list, filters, editor, relation panels, permissions and collection builder for that admin language, and the translated title shows on the frontend. Blueprints don't change, and labels written as language keys work as before. Needs Grav 2.2.47 and API 1.1.42
+    * The doctor notes option values that can't get a label key of their own, and two collection types that share one (`a-b` and `a_b`)
+    * **Translated content**: fields with `translate: true` hold one value per language on a site with more than one language, stored inside the object's own record, while shared fields such as prices, dates and relations stay single. The frontend shows each language's values with fallback to the source language, and the object view adds `hreflang` alternate links for the languages an object is completely translated into. Needs Grav 2.2.47
+    * API: `?lang=xx` reads an object, a list, a search or an export in that language, and writes a PATCH or a batch update into that language's translation (translatable fields only; shared fields sent anyway are left alone and listed in `ignored`). `untranslated=xx` lists the objects whose translation isn't complete, `DELETE /flex-objects/{type}/{key}/translations/{lang}` removes one translation, objects carry their language and the status of each translation in `__meta`, and the metadata names the source language and the translatable fields. Each language has its own ETag, so translators of different languages and editors of the shared fields never conflict. The MCP tools for listing, reading, updating and batch updating objects take an optional `lang` too, and the new `flex_remove_translation` tool removes one translation
+    * Database storage keeps the values of translatable fields per language, with fallback applied, so lists, filters, search, sorting and `untranslated` in a translation are answered by the database too. A new migration rebuilds the values table, and each collection fills it in again on its next request, or with `bin/plugin flex-objects db reindex`
+    * The collection builder has a Translatable switch for text, text area, markdown, email, URL, phone, select, radio, date and selectize fields, and a Source language setting
+    * `bin/plugin flex-objects translations status <type>` counts complete, partial and missing translations per language, and `translations prune <type> [--lang=xx] [--dry-run]` removes translated values of fields that are no longer translatable and of languages the site no longer supports
+    * The doctor reports fields that can't be translatable (relations, files, passwords, indexed fields, the key field), a field named `_translations`, a source language the site doesn't support, `translate: true` on a site with one language, and translated values nothing reads any more
+2. [](#improved)
+    * Needs Grav 2.2.47 (2.0.0 needed 2.2.43): translated content and label keys use core classes that are new in 2.2.47
+    * The API never takes the stored translations from a request body and never returns them, and a field hidden by `security@` stays hidden and unwritable in every language
+    * API requests load objects in their source language unless they ask for another one with `lang`, whatever the site's active language
+    * Adding or removing a site language, or changing a collection's translatable fields, rebuilds only the database values that depend on them
+3. [](#bugfix)
+    * The **Flex Directories** section of Admin2's permission editor lists every collection that uses a generated `flex.<type>` group, with Create, Read, Update, Delete, Publish and List, so its permissions can be granted there instead of in the account file. This needs Grav 2.2.47. The generic `admin.flex-object.<action>` grant has an API counterpart, `api.flex-object.<action>`, and both reach every collection without permissions of its own or with a generated group (a collection's own explicit deny still wins). The editor offers them as **Flex Objects** and **Flex Objects API**, in place of two groups with those names (`admin.flex-objects`, `api.flex-objects`) that granted nothing [#249](https://github.com/trilbymedia/grav-plugin-flex-objects/issues/249)
+    * On a site whose public folder (`GRAV_WEBROOT`) is apart from the install folder, media uploads, database media, the trash, `migrate-storage` and the doctor find a collection's folders under the public folder's `user/` instead of looking for a `user/` folder inside the install folder. A site in one folder is unchanged [#245](https://github.com/trilbymedia/grav-plugin-flex-objects/pull/245)
+
 # v2.0.0
 ## 12/10/2026
 

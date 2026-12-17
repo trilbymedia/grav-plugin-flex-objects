@@ -10,7 +10,7 @@ The **Flex Objects** plugin for [Grav CMS](https://github.com/getgrav/grav) lets
 
 ## System Requirements
 
-Flex Objects 2.x needs **Grav 2.2.43** or later, **API** 1.1.37 and the **Form** plugin, and **Admin2** 2.2.32 where Admin2 is installed. Collections are managed in Admin2. The classic admin plugin is not supported.
+Flex Objects 2.x needs **Grav 2.2.47** or later (2.0.0 needed 2.2.43), **API** 1.1.37 and the **Form** plugin, and **Admin2** 2.2.32 where Admin2 is installed. Collections are managed in Admin2. The classic admin plugin is not supported.
 
 For Grav 1.7 and the classic admin, use the **1.4.x** line of this plugin.
 
@@ -491,6 +491,24 @@ config:
           width: 8
         title:
           link: edit
+```
+
+The thumbnail is a small 40px square by default. For larger previews, give the column a `thumb_size` as a percentage of its width; the image then keeps its own proportions. The same option on a `file` field in the edit form sets its preview size there (default 32px):
+
+```yaml
+config:
+  admin:
+    list:
+      fields:
+        photo:
+          width: 20
+          thumb_size: 100%
+
+form:
+  fields:
+    photo:
+      type: file
+      thumb_size: 50%
 ```
 
 The list API returns these previews under the reserved `__media` key of each row, as `{ name, url, thumbnail_url, image, count }` per column. SVG files are not served from `user/data` (they can carry scripts), so an SVG stored there shows its file name.

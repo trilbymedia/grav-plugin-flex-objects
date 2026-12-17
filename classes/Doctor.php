@@ -9,6 +9,8 @@ use Grav\Common\Grav;
 use Grav\Common\Utils;
 use Grav\Common\Yaml;
 use Grav\Framework\Flex\FlexDirectory;
+use Grav\Framework\Flex\FlexDirectoryConfig;
+use Grav\Framework\Flex\FlexLabels;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Plugin\FlexObjects\Builder\BuilderModel;
 use Grav\Plugin\FlexObjects\Builder\CandidateDirectory;
@@ -31,6 +33,7 @@ class Doctor
 {
     use DoctorRelations;
     use DoctorStorage;
+    use DoctorTranslations;
 
     /** Properties every Flex object has without a form field. */
     /** Types with their own Admin2 screens. */
@@ -150,6 +153,8 @@ class Doctor
         $items = array_merge($items, $this->checkMigration($directory));
         $items = array_merge($items, $this->checkScale($directory));
         $items = array_merge($items, $this->checkRelations($directory, $blueprint, $schema));
+        $items = array_merge($items, $this->checkLabels($directory, (array) $blueprint->fields()));
+        $items = array_merge($items, $this->checkTranslations($directory, (array) $blueprint->fields()));
 
         // A custom object class can answer for properties no form field declares (a page's `menu` or `full_route`),
         // so only directories using the generic object class get their column and search names checked.
@@ -217,6 +222,80 @@ class Doctor
         }
 
         return $this->checkDirectory(new CandidateDirectory($type, $file, $blueprint, $siteConfig));
+    }
+
+    /**
+     * Label keys (`FLEX_<TYPE>.…`, Grav 2.2.47) that can't be told apart: two directory types that give the same
+     * `FLEX_<TYPE>` (`a-b` and `a_b`), and option values of one field that give no key or the same one. Those options
+     * keep their plain label; the two directories share one set of translations.
+     *
+     * @param array<string, mixed> $formFields
+     * @return list<array{level: string, message: string, hint: string}>
+     */
+    public function checkLabels(FlexDirectory $directory, array $formFields): array
+    {
+        if (!DirectoryLabels::available()) {
+            return [];
+        }
+
+        $items = [];
+        $type = $directory->getFlexType();
+        $typeKey = FlexLabels::typeKey($type);
+
+        /** @var Flex|null $flex */
+        $flex = $this->grav['flex_objects'] ?? null;
+        foreach ($flex ? $flex->getDirectories() : [] as $other => $otherDirectory) {
+            $other = (string) $other;
+            if ($other !== $type && FlexLabels::typeKey($other) === $typeKey) {
+                $items[] = $this->info(
+                    "Directories `{$type}` and `{$other}` share the label keys `{$typeKey}.*`, so a translation of one also changes the other.",
+                    'Rename one of the types if their titles and field labels need different translations.'
+                );
+            }
+        }
+
+        foreach (FlexDirectoryConfig::flattenFields($formFields) as $name => $field) {
+            $options = DirectoryLabels::staticOptions($field['options'] ?? null);
+            if ($options === null) {
+                continue;
+            }
+
+            $byPart = [];
+            $empty = [];
+            foreach (array_keys($options) as $value) {
+                $part = FlexLabels::optionPart($value);
+                if ($part === null) {
+                    $empty[] = (string) $value;
+                } else {
+                    $byPart[$part][] = (string) $value;
+                }
+            }
+
+            if ($empty !== []) {
+                $items[] = $this->info(
+                    "Field `{$name}`: option " . $this->quoteList($empty) . ' gives no label key, so its label can\'t be translated.',
+                    'Use option values with at least one letter or digit, or write the label as a language key.'
+                );
+            }
+            foreach ($byPart as $part => $values) {
+                if (count($values) > 1) {
+                    $items[] = $this->info(
+                        "Field `{$name}`: options " . $this->quoteList($values) . " give the same label key (`OPTIONS.{$part}`), so their labels can't be translated.",
+                        'Give the options values that differ in more than punctuation, or write their labels as language keys.'
+                    );
+                }
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param list<string> $values
+     */
+    private function quoteList(array $values): string
+    {
+        return implode(', ', array_map(static fn (string $value): string => '`' . $value . '`', $values));
     }
 
     private function usesGenericObject(FlexDirectory $directory): bool

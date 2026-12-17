@@ -269,6 +269,90 @@ YAML;
         self::assertSame(['default', 'options', 'field'], array_column($errors, 'code'));
     }
 
+    #[Test]
+    public function translate_is_offered_on_text_like_and_choice_types_only(): void
+    {
+        $offered = array_keys(array_filter(BuilderModel::PALETTE, static fn (array $props): bool => in_array('translate', $props, true)));
+
+        self::assertSame(['text', 'textarea', 'markdown', 'email', 'url', 'tel', 'select', 'radio', 'date', 'datetime', 'selectize'], $offered);
+        self::assertContains('_translations', BuilderModel::RESERVED_NAMES);
+    }
+
+    #[Test]
+    public function translatable_fields_and_the_source_language_round_trip(): void
+    {
+        $yaml = <<<'YAML'
+title: Products
+translate:
+  source: fr
+form:
+  fields:
+    title: { type: text, translate: true, list: link }
+    body: { type: markdown, translate: true }
+    price: { type: number, translate: true }
+    sku: { type: text, translate: 'yes' }
+YAML;
+        $model = BuilderModel::fromBlueprint('products', Yaml::parse($yaml));
+        $fields = array_column($model['fields'], null, 'name');
+
+        self::assertSame(['source' => 'fr'], $model['translate']);
+        self::assertTrue($fields['title']['translate']);
+        self::assertTrue($fields['body']['translate']);
+        // `number` doesn't offer translate: the hint is kept as the file has it, like any setting the type doesn't edit.
+        self::assertSame(['translate' => true], $fields['price']['extra']);
+        // A value the model can't hold is kept too.
+        self::assertNull($fields['sku']['translate']);
+        self::assertSame(['translate' => 'yes'], $fields['sku']['extra']);
+
+        $blueprint = BuilderModel::toBlueprint($model);
+        self::assertSame(['source' => 'fr'], $blueprint['translate']);
+        self::assertSame(['type' => 'text', 'list' => 'link', 'translate' => true], $blueprint['form']['fields']['title']);
+        self::assertSame(['type' => 'number', 'translate' => true], $blueprint['form']['fields']['price']);
+        self::assertSame(['type' => 'text', 'translate' => 'yes'], $blueprint['form']['fields']['sku']);
+        self::assertSame(['title', 'translate', 'form'], array_keys($blueprint));
+
+        // Through the client and back: the same file.
+        $errors = [];
+        $client = BuilderModel::normalize(json_decode((string) json_encode($model), true), $errors);
+        self::assertSame([], $errors);
+        self::assertSame(Yaml::dump($blueprint, 10, 2), Yaml::dump(BuilderModel::toBlueprint($client), 10, 2));
+
+        // Switching it off leaves the hint out; an empty source leaves the block out.
+        $client['fields'][0]['translate'] = false;
+        $client['translate'] = ['source' => null];
+        $blueprint = BuilderModel::toBlueprint($client);
+        self::assertArrayNotHasKey('translate', $blueprint['form']['fields']['title']);
+        self::assertArrayNotHasKey('translate', $blueprint);
+
+        // A `translate` block the model can't hold stays in the other settings.
+        $model = BuilderModel::fromBlueprint('products', ['title' => 'P', 'translate' => ['source' => 'en', 'mode' => 'x']]);
+        self::assertNull($model['translate']);
+        self::assertSame(['translate' => ['source' => 'en', 'mode' => 'x']], $model['extra']);
+    }
+
+    #[Test]
+    public function translatable_fields_that_cannot_hold_one_value_per_language_are_refused(): void
+    {
+        $context = ['new' => true, 'targets' => ['authors'], 'storages' => ['files']];
+
+        $model = BuilderModel::normalize(self::withField($this->model(), ['name' => 'isbn', 'translate' => true, 'index' => true]));
+        $errors = BuilderModel::validate($model, $context);
+        self::assertSame([['code' => 'translate', 'field' => 'isbn']], array_map(static fn (array $e): array => ['code' => $e['code'], 'field' => $e['field'] ?? null], $errors));
+
+        $model = BuilderModel::normalize(self::withField($this->model(), ['name' => 'password', 'translate' => true]));
+        self::assertContains('translate', array_column(BuilderModel::validate($model, $context), 'code'));
+
+        $model = BuilderModel::normalize(self::withField($this->model(), ['name' => '_translations']));
+        self::assertContains('name', array_column(BuilderModel::validate($model, $context), 'code'));
+
+        $errors = [];
+        BuilderModel::normalize(['type' => 'books', 'translate' => ['source' => 'not a language'], 'fields' => []], $errors);
+        self::assertSame(['translate'], array_column($errors, 'code'));
+        $errors = [];
+        BuilderModel::normalize(['type' => 'books', 'translate' => 'en', 'fields' => []], $errors);
+        self::assertSame(['translate'], array_column($errors, 'code'));
+    }
+
     /**
      * @return array<string, mixed>
      */

@@ -36,7 +36,10 @@ use function trim;
  * - `eq`/`in`: the exact text of a value or list item, or its boolean form where the scan reads one as a boolean;
  * - `from`/`to`: the number or time of a value, the bound converted as `ListFilters::compare()` converts it;
  * - `contains` and the search: lower-case substring on string values (the search only on a field's own string value);
+ * - `not_in`: no value (or list item) of the field is one of the values, as `in` matches them. Only the API sends it, for `untranslated=` on {@see QueryValues::COMPLETE_FIELD};
  * - sort by a field: nulls, then numbers, then text in natural order, ties by key; without a sort the natural order of keys, or the order of the given keys.
+ *
+ * Every values row has a language: `''` for shared fields and the source language, a language code for the value a translatable field shows in that language. A test, search or sort on one of the `$translated` fields reads the rows of `$lang`, anything else the `''` rows, so a query in the source language reads exactly the rows it always did.
  *
  * @internal
  */
@@ -70,6 +73,8 @@ final class QueryCompiler
      * @param bool $keyRow whether the key rows are in place ({@see QueryValues::keyRow()})
      * @param array<string, bool> $relations relation fields, `[field => multiple]`
      * @param int $maxParams bound values one statement may have
+     * @param list<string> $translated query fields that hold one value per language
+     * @param string $lang the language translated fields are read in, '' for the source language
      */
     public function __construct(
         private readonly string $engine,
@@ -80,6 +85,8 @@ final class QueryCompiler
         private readonly bool $keyRow,
         private readonly array $relations = [],
         private readonly int $maxParams = 900,
+        private readonly array $translated = [],
+        private readonly string $lang = '',
     ) {
     }
 
@@ -230,6 +237,7 @@ final class QueryCompiler
 
         $test = match ($op) {
             'eq', 'in' => $this->equalTest($field, $op, $value),
+            'not_in' => $this->equalTest($field, 'in', $value),
             'from', 'to' => $this->rangeTest($field, $op, $value),
             'contains' => $this->containsTest($field, $value),
             default => throw new Unanswerable("operator `{$op}` on `{$field}`"),
@@ -237,17 +245,28 @@ final class QueryCompiler
 
         $testParams = $this->takeParamsSince($test['mark']);
 
-        // An exact match reads the (type, field, val_t) index once: the keys of the matching rows (the type and the field bound before the test's values).
-        if ($op === 'eq' || $op === 'in') {
-            $this->bind($this->type, $rowField, ...$testParams);
+        $lang = $this->rowLanguage($rowField);
 
-            return $this->matchingKeys("v.field = ? AND {$test['sql']}");
+        // An exact match reads the (type, field, lang, val_t) index once: the keys of the matching rows (the type, the field and the language bound before the test's values).
+        if ($op === 'eq' || $op === 'in') {
+            $this->bind($this->type, $rowField, $lang, ...$testParams);
+
+            return $this->matchingKeys("v.field = ? AND v.lang = ? AND {$test['sql']}");
         }
 
-        // A range or `contains` is checked per object through the primary key: a range can match most rows of a field, which as a list of keys costs more than looking up each object's own row (the field bound before the test's values).
-        $this->bind($rowField, ...$testParams);
+        // A range, `contains` or `not_in` is checked per object through the primary key: a range can match most rows of a field, which as a list of keys costs more than looking up each object's own row (the field and the language bound before the test's values).
+        $this->bind($rowField, $lang, ...$testParams);
+        $exists = "EXISTS (SELECT 1 FROM {$this->values} v WHERE v.type = o.type AND v.obj_key = o.obj_key AND v.field = ? AND v.lang = ? AND {$test['sql']})";
 
-        return "EXISTS (SELECT 1 FROM {$this->values} v WHERE v.type = o.type AND v.obj_key = o.obj_key AND v.field = ? AND {$test['sql']})";
+        return $op === 'not_in' ? "NOT {$exists}" : $exists;
+    }
+
+    /**
+     * The language of the rows a field is read from: the query's language for a translated field, else `''`.
+     */
+    private function rowLanguage(string $rowField): string
+    {
+        return $this->lang !== '' && in_array($rowField, $this->translated, true) ? $this->lang : '';
     }
 
     /**
@@ -453,8 +472,8 @@ final class QueryCompiler
         $like = implode(' OR ', $tests);
         $parts = [];
         foreach (array_keys($fields) as $name) {
-            $this->bind((string)$name, ...$params);
-            $parts[] = "EXISTS (SELECT 1 FROM {$this->values} v WHERE v.type = o.type AND v.obj_key = o.obj_key AND v.field = ? AND v.pos = -1 AND v.sort_rank = 2 AND ({$like}))";
+            $this->bind((string)$name, $this->rowLanguage((string)$name), ...$params);
+            $parts[] = "EXISTS (SELECT 1 FROM {$this->values} v WHERE v.type = o.type AND v.obj_key = o.obj_key AND v.field = ? AND v.lang = ? AND v.pos = -1 AND v.sort_rank = 2 AND ({$like}))";
         }
 
         return count($parts) === 1 ? $parts[0] : '(' . implode(' OR ', $parts) . ')';
@@ -608,9 +627,9 @@ final class QueryCompiler
             return '';
         }
         $this->joined[$alias] = true;
-        $this->bindTagged('join', $field);
+        $this->bindTagged('join', $field, $this->rowLanguage($field));
 
-        return " LEFT JOIN {$this->values} {$alias} ON {$alias}.type = o.type AND {$alias}.obj_key = o.obj_key AND {$alias}.field = ? AND {$alias}.pos = -1";
+        return " LEFT JOIN {$this->values} {$alias} ON {$alias}.type = o.type AND {$alias}.obj_key = o.obj_key AND {$alias}.field = ? AND {$alias}.lang = ? AND {$alias}.pos = -1";
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Grav\Plugin\FlexObjects\Tests\Unit\Storage;
 
+use Grav\Framework\Flex\FlexTranslateConfig;
 use Grav\Plugin\FlexObjects\Api\ListFilters;
 use Grav\Plugin\FlexObjects\Storage\QueryValues;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -412,5 +413,99 @@ class QueryValuesTest extends TestCase
         }
 
         self::assertSame(ListFilters::matches($value, $condition, $boolean), $matches);
+    }
+
+    // ------------------------------------------------------- translations
+
+    private static function translate(array $languages = ['en', 'fr', 'de'], array $chains = []): FlexTranslateConfig
+    {
+        return FlexTranslateConfig::create(['title', 'meta.summary', 'tags'], 'en', $languages, true, $chains);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return array<string, list<?string>> `lang|field` => the `val_t` of each row
+     */
+    private static function languageTexts(array $rows): array
+    {
+        $out = [];
+        foreach ($rows as $row) {
+            $out[$row['lang'] . '|' . $row['field']][] = $row['val_t'];
+        }
+        ksort($out);
+
+        return $out;
+    }
+
+    #[Test]
+    public function translatable_query_fields_get_one_set_of_rows_per_other_language_with_fallback_applied(): void
+    {
+        $data = [
+            'title' => 'Blue Widget',
+            'meta' => ['summary' => 'A widget'],
+            'price' => 19,
+            'tags' => ['blue', 'small'],
+            '_translations' => ['fr' => ['title' => 'Widget bleu', 'tags' => ['bleu']]],
+        ];
+
+        $rows = QueryValues::languageRows($data, ['meta.summary', 'price', 'tags', 'title'], [], self::translate());
+
+        self::assertSame([
+            'de|meta.summary' => ['A widget'],
+            'de|tags' => [null, 'blue', 'small'],
+            'de|title' => ['Blue Widget'],
+            'fr|meta.summary' => ['A widget'],
+            'fr|tags' => [null, 'bleu'],
+            'fr|title' => ['Widget bleu'],
+            '|__complete' => [null],
+        ], self::languageTexts($rows), 'Shared fields (price) get no language rows; the source rows stay with rows()');
+        foreach ($rows as $row) {
+            self::assertSame(QueryValues::COLUMNS, array_keys($row), 'Rows come in table order');
+        }
+    }
+
+    #[Test]
+    public function a_language_falls_back_through_its_chain_before_the_source(): void
+    {
+        $data = ['title' => 'Colour', '_translations' => ['fr' => ['title' => 'Couleur']]];
+        $rows = QueryValues::languageRows($data, ['title'], [], self::translate(['en', 'fr', 'fr-ca'], ['fr-ca' => ['fr']]));
+
+        self::assertSame(['Couleur'], self::languageTexts($rows)['fr-ca|title']);
+    }
+
+    #[Test]
+    public function the_complete_list_names_the_languages_whose_translation_is_complete(): void
+    {
+        $data = [
+            'title' => 'Blue Widget',
+            'meta' => ['summary' => 'A widget'],
+            '_translations' => [
+                'fr' => ['title' => 'Widget bleu', 'meta' => ['summary' => 'Un widget']],
+                'de' => ['title' => 'Blaues Widget'],
+            ],
+        ];
+
+        $rows = QueryValues::languageRows($data, ['title'], [], self::translate());
+
+        self::assertSame([null, 'fr'], self::languageTexts($rows)['|__complete'], 'fr has every field with a source value; de is partial');
+    }
+
+    #[Test]
+    public function a_directory_that_is_not_translatable_gets_no_language_rows(): void
+    {
+        $data = ['title' => 'Blue Widget', '_translations' => ['fr' => ['title' => 'Widget bleu']]];
+
+        self::assertSame([], QueryValues::languageRows($data, ['title'], [], self::translate(['en'])), 'One site language');
+        self::assertSame([], QueryValues::languageRows($data, ['title'], [], FlexTranslateConfig::disabled()));
+    }
+
+    #[Test]
+    public function with_language_puts_a_row_in_table_order(): void
+    {
+        $row = QueryValues::withLanguage(QueryValues::keyRow('a'), '');
+
+        self::assertSame(QueryValues::COLUMNS, array_keys($row));
+        self::assertSame('', $row['lang']);
+        self::assertSame('a', $row['val_t']);
     }
 }

@@ -30,9 +30,11 @@ class FlexApiController extends AbstractApiController
 {
     use HandlesMediaUploads;
     use TranslatesAdminLabels;
+    use ResolvesFlexLabels;
     use ServesRelations;
     use ChecksDeletes;
     use ServesTrash;
+    use ServesTranslations;
 
     /**
      * Admin-config keys whose string values are user-facing labels and should
@@ -128,11 +130,14 @@ class FlexApiController extends AbstractApiController
      * callables) and non-scalar shapes return null, so the frontend falls back
      * to showing the raw value rather than a wrong label.
      *
+     * With the directory type and field name, plain option labels are looked up under their option keys
+     * (`FLEX_<TYPE>.FIELDS.<FIELD>.OPTIONS.<OPTION>`) first.
+     *
      * @param mixed $options
      * @param bool $translate Whether the labels are translated (not needed to tell whether options exist).
      * @return array<string, string>|null
      */
-    private function normalizeOptionLabels($options, bool $translate = true): ?array
+    private function normalizeOptionLabels($options, bool $translate = true, ?string $type = null, ?string $field = null): ?array
     {
         if (!is_array($options) || $options === []) {
             return null;
@@ -144,10 +149,27 @@ class FlexApiController extends AbstractApiController
             if (is_array($label)) {
                 return null;
             }
-            $map[(string) $value] = $translate ? $this->translateLabel((string) $label) : (string) $label;
+            $map[(string) $value] = (string) $label;
         }
 
-        return $map;
+        if (!$translate) {
+            return $map;
+        }
+        if ($type !== null && $field !== null && $field !== '') {
+            return $this->flexOptionLabels($type, $field, $map);
+        }
+
+        return array_map(fn (string $label): string => $this->translateLabel($label), $map);
+    }
+
+    /**
+     * The admin language chain primed for this request ({@see primeAdminLanguages()}).
+     *
+     * @return string[]|null
+     */
+    protected function flexLabelLanguages(): ?array
+    {
+        return $this->adminLabelLanguages;
     }
 
     /**
@@ -412,8 +434,8 @@ class FlexApiController extends AbstractApiController
             }
 
             try {
-                $title = $this->translateLabel($directory->getTitle());
-                $description = $this->translateLabel($directory->getDescription());
+                $title = $this->flexDirectoryTitle($directory);
+                $description = $this->flexDirectoryDescription($directory);
                 $icon = $directory->getConfig('admin.menu.list.icon') ?? 'fa-list';
             } catch (\Throwable $e) {
                 $title = $type;
@@ -503,6 +525,11 @@ class FlexApiController extends AbstractApiController
             }
         }
         $data['doctor'] = $this->isSuperWithinScope($request) ? $this->doctorItems($directory) : [];
+        // Translatable content: the language of the base data and the translatable fields.
+        $translate = $this->translateMetadata($directory, $this->fieldInfo($directory, $request)['access']);
+        if ($translate !== null) {
+            $data['translate'] = $translate;
+        }
 
         return ApiResponse::create($data);
     }
@@ -523,6 +550,7 @@ class FlexApiController extends AbstractApiController
         }
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
         $indexFields = method_exists($directory, 'getIndexFields') ? $directory->getIndexFields() : [];
+        $type = $directory->getFlexType();
 
         // `selectable`: whether `fields=` would return the field as a column for this caller, the answer the column
         // chooser needs (it does not follow `filter`, which `filter: false` turns off). `index`: the value is kept in
@@ -539,8 +567,8 @@ class FlexApiController extends AbstractApiController
             $info['flat'],
             $info['resolved'],
             (array) ($directory->getConfig('admin.list.fields') ?? []),
-            fn (string $label): string => $this->translateLabel($label),
-            fn ($options): ?array => $this->normalizeOptionLabels($options),
+            fn (string $label, string $name = ''): string => $this->flexFieldLabel($type, $name, 'LABEL', $label),
+            fn ($options, string $name = ''): ?array => $this->normalizeOptionLabels($options, true, $type, $name),
         ));
     }
 
@@ -714,8 +742,8 @@ class FlexApiController extends AbstractApiController
             $url = $directory->getBlueprintFile();
             // A blueprint that fails to load is still listed (so it can be found and disabled), under its type.
             try {
-                $title = $this->translateLabel($directory->getTitle());
-                $description = $this->translateLabel($directory->getDescription() ?? '');
+                $title = $this->flexDirectoryTitle($directory);
+                $description = $this->flexDirectoryDescription($directory);
             } catch (\Throwable $e) {
                 $title = $directory->getFlexType();
                 $description = '';
@@ -765,6 +793,8 @@ class FlexApiController extends AbstractApiController
 
         $mayRead = $this->hasFlexPermission($request, $directory, 'read');
         $access = $this->fieldInfo($directory, $request)['access'];
+        $this->contentLanguage($directory, $request);
+        $translated = $this->translateConfig($directory) !== null;
         $total = null;
         $collection = $this->viewCollection($directory, $request->getQueryParams(), $access, $mayRead, $scope, $pagination, $total);
 
@@ -791,6 +821,10 @@ class FlexApiController extends AbstractApiController
         $data = [];
         foreach ($objects as $object) {
             $row = $this->serializeForList($object, $listFields, $detail, $mediaColumns, $access, $mayRead);
+            if ($translated) {
+                // The status of each language, for this page's rows only.
+                $row['__meta'] = $this->translationMeta($directory, $object, $access) + (is_array($row['__meta'] ?? null) ? $row['__meta'] : []);
+            }
             $data[] = array_merge($row, $related[(string) $object->getKey()] ?? []);
         }
 
@@ -910,9 +944,34 @@ class FlexApiController extends AbstractApiController
 
         $properties = is_string($search) && $search !== '' ? $this->searchProperties($directory, $access, $mayRead) : [];
 
-        if ($this->hasQueryableStorage($directory)) {
+        // `untranslated=xx`: objects whose translation into xx isn't complete. Every object is complete in the
+        // source language, so nothing matches there.
+        $untranslated = null;
+        // The status counts the translatable fields the caller may read (null: all of them, as the database keeps it).
+        $statusFields = null;
+        $translate = $this->translateConfig($directory);
+        $readable = $translate !== null ? $this->translatablePaths($directory, $access) : [];
+        // A caller who may read no translatable field has nothing to translate: `untranslated` is ignored, as `lang` is.
+        if ($translate !== null && $readable !== []) {
+            $untranslated = $this->requestedLanguage($translate, $query['untranslated'] ?? null, 'untranslated');
+            if ($untranslated !== null && $untranslated === $translate->getSource()) {
+                $untranslated = null;
+                $keys = [];
+            }
+            if (count($readable) < count($translate->getFields())) {
+                $statusFields = $readable;
+            }
+        }
+
+        // The database's list of complete translations counts every field: a caller who may not read some of them
+        // gets `untranslated` from the objects themselves.
+        if ($this->hasQueryableStorage($directory) && ($untranslated === null || $statusFields === null)) {
             $orderBy = $sortField !== null ? [$sortField => $sortOrder] : [];
-            $pushed = $this->pushDown($directory, $filters, is_string($search) ? $search : null, $properties, $orderBy, $keys, $page);
+            $pushFilters = $filters;
+            if ($untranslated !== null) {
+                $pushFilters[self::COMPLETE_FIELD] = ['not_in' => [$untranslated]];
+            }
+            $pushed = $this->pushDown($directory, $pushFilters, is_string($search) ? $search : null, $properties, $orderBy, $keys, $page);
             if ($pushed['index'] !== null) {
                 if ($page !== null) {
                     $total = $pushed['index']->getQueryTotal();
@@ -924,6 +983,11 @@ class FlexApiController extends AbstractApiController
             if ($pushed['keys'] !== null) {
                 $keys = $pushed['keys'];
                 $filters = $pushed['filters'];
+                if (!isset($filters[self::COMPLETE_FIELD])) {
+                    // The storage answered the language condition.
+                    $untranslated = null;
+                }
+                unset($filters[self::COMPLETE_FIELD]);
             }
         }
 
@@ -937,6 +1001,10 @@ class FlexApiController extends AbstractApiController
         }
         if ($filters) {
             $collection = $this->applyFilters($collection, $filters, $access, $this->relationFields($directory));
+        }
+        if ($untranslated !== null) {
+            $collection = $collection->filter(static fn (FlexObjectInterface $object): bool => !method_exists($object, 'getTranslationStatus')
+                || ($object->getTranslationStatus($statusFields)[$untranslated] ?? null) !== 'complete');
         }
 
         // Search the directory's search fields the caller may read; with none of those left there is no search.
@@ -1060,8 +1128,8 @@ class FlexApiController extends AbstractApiController
         $list = [];
         foreach ($operators as $op => $value) {
             $op = (string) $op;
-            if ($op === 'in') {
-                $list[] = ['field' => $field, 'op' => 'in', 'value' => array_values(array_map('strval', (array) $value))];
+            if ($op === 'in' || $op === 'not_in') {
+                $list[] = ['field' => $field, 'op' => $op, 'value' => array_values(array_map('strval', (array) $value))];
             } elseif (is_scalar($value)) {
                 $list[] = ['field' => $field, 'op' => $op, 'value' => (string) $value];
             }
@@ -1295,6 +1363,7 @@ class FlexApiController extends AbstractApiController
         $type = $this->getRouteParam($request, 'type');
         $directory = $this->resolveDirectory($type);
         $this->requireFlexPermission($request, $directory, 'read');
+        $lang = $this->contentLanguage($directory, $request);
 
         $key = $this->getRouteParam($request, 'key');
         $object = $directory->getObject($key);
@@ -1302,8 +1371,23 @@ class FlexApiController extends AbstractApiController
         if (!$object) {
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
         }
+        $object = $this->inLanguage($object, $lang);
 
-        return $this->respondWithEtag($this->objectBody($directory, $object, $request), 200, [], $this->objectEtag($directory, $object, $request));
+        return $this->withContentLanguageHeader(
+            $directory,
+            $this->respondWithEtag($this->objectBody($directory, $object, $request), 200, [], $this->objectEtag($directory, $object, $request)),
+            $lang,
+        );
+    }
+
+    /**
+     * `Content-Language` of an object response from a translatable directory: the language it shows.
+     */
+    private function withContentLanguageHeader(FlexDirectory $directory, ResponseInterface $response, ?string $lang): ResponseInterface
+    {
+        $config = $this->translateConfig($directory);
+
+        return $config === null ? $response : $response->withHeader('Content-Language', $lang ?? $config->getSource());
     }
 
     /**
@@ -1315,6 +1399,13 @@ class FlexApiController extends AbstractApiController
         $directory = $this->resolveDirectory($type);
         $this->assertGenericWriteAllowed($directory);
         $this->requireFlexPermission($request, $directory, 'create');
+
+        // A new item is written in the source language; it can be translated once it exists.
+        $lang = $this->contentLanguage($directory, $request);
+        if ($lang !== null) {
+            $source = (string) $this->translateConfig($directory)?->getSource();
+            throw new ValidationException("A new item of '{$type}' is created in its source language ({$source}): create it without `lang`, then translate it.", [['field' => 'lang', 'message' => 'Items are created in the source language.']]);
+        }
 
         $body = $this->getRequestBody($request);
 
@@ -1508,7 +1599,15 @@ class FlexApiController extends AbstractApiController
      */
     private function withoutStorageFields(array $data): array
     {
-        unset($data['__META'], $data['__meta'], $data['storage_key'], $data['storage_timestamp']);
+        // The translation overlay is the server's to write: a client sends one language at a time with `?lang=`.
+        // A dotted name is a path into its first part (core's update() sets it as a nested property), so
+        // `_translations.fr` or `storage_key.x` goes too.
+        $reserved = ['__META', '__meta', 'storage_key', 'storage_timestamp', FieldAccess::OVERLAY];
+        foreach (array_keys($data) as $name) {
+            if (in_array(explode('.', (string) $name, 2)[0], $reserved, true)) {
+                unset($data[$name]);
+            }
+        }
 
         return $data;
     }
@@ -1591,12 +1690,17 @@ class FlexApiController extends AbstractApiController
         $directory = $this->resolveDirectory($type);
         $this->assertGenericWriteAllowed($directory);
         $this->requireFlexPermission($request, $directory, 'update');
+        $lang = $this->contentLanguage($directory, $request);
 
         $key = $this->getRouteParam($request, 'key');
         $object = $directory->getObject($key);
 
         if (!$object) {
             throw new NotFoundException("Object '{$key}' not found in '{$type}'.");
+        }
+        $object = $this->inLanguage($object, $lang);
+        if ($lang !== null && $object instanceof \Grav\Framework\Flex\FlexObject && $object->isTranslation()) {
+            return $this->updateTranslation($directory, $object, $lang, $request);
         }
 
         $this->prepareObjectBlueprint($object, $request);
@@ -1629,6 +1733,42 @@ class FlexApiController extends AbstractApiController
             ['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':update:' . $key],
             $this->objectEtag($directory, $object, $request),
         );
+    }
+
+    /**
+     * PATCH /flex-objects/{type}/{key}?lang=xx: write the values sent for translatable fields into that language's
+     * translation. Fields missing from the body keep their translation, `''` removes one, and shared fields sent
+     * anyway are left alone and named in `ignored` (the envelope's `meta.ignored` and `__meta.ignored`).
+     */
+    private function updateTranslation(FlexDirectory $directory, \Grav\Framework\Flex\FlexObject $translation, string $lang, ServerRequestInterface $request): ResponseInterface
+    {
+        $type = $directory->getFlexType();
+        $key = (string) $translation->getKey();
+        $this->prepareObjectBlueprint($translation, $request);
+        $this->validateEtag($request, $this->objectEtag($directory, $translation, $request));
+
+        $config = $directory->getTranslateConfig();
+        $body = $this->withoutObjectKey($directory, $this->withoutStorageFields($this->getRequestBody($request)));
+        [$values, $paths, $ignored] = $this->splitTranslationBody($config, $body);
+
+        try {
+            $this->writeTranslation($directory, $translation, $values, $paths, $request);
+        } catch (\Exception $e) {
+            throw $this->saveFailure('Failed to update the translation: ', $e);
+        }
+
+        $this->fireAdminEvent('onAdminAfterSave', ['object' => $translation->getTranslationBase()]);
+
+        $data = $this->objectBody($directory, $translation, $request);
+        $data['__meta']['ignored'] = $ignored;
+
+        return $this->withContentLanguageHeader($directory, $this->respondWithEtag(
+            $data,
+            200,
+            ['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':update:' . $key],
+            $this->objectEtag($directory, $translation, $request),
+            ['ignored' => $ignored, 'language' => $lang],
+        ), $lang);
     }
 
     /**
@@ -1715,6 +1855,9 @@ class FlexApiController extends AbstractApiController
             throw new \Grav\Plugin\Api\Exceptions\ApiException(500, 'Internal Server Error', "The blueprint of '{$type}' could not be initialised, so the export can not tell which fields to leave out. Run `bin/plugin flex-objects doctor {$type}` to see why.");
         }
 
+        // `lang=xx` exports the values in that language (fallback applied); the stored overlay is never a column.
+        $this->contentLanguage($directory, $request);
+
         $rows = [];
         foreach ($this->viewCollection($directory, $query, $access, true) as $object) {
             $data = $object->jsonSerialize();
@@ -1794,6 +1937,18 @@ class FlexApiController extends AbstractApiController
             }
         }
 
+        // `lang=xx` writes the update into that translation: translatable fields only, as PATCH does. A delete always
+        // removes the item in every language.
+        $lang = $action === 'update' ? $this->contentLanguage($directory, $request) : null;
+        $translation = null;
+        if ($lang !== null) {
+            [$values, $paths, $ignored] = $this->splitTranslationBody($directory->getTranslateConfig(), $data);
+            if ($paths === []) {
+                throw new \Grav\Plugin\Api\Exceptions\ApiException(400, 'Bad Request', "A batch update in a translation may only set translatable fields: shared fields are edited in the source language.");
+            }
+            $translation = ['values' => $values, 'paths' => $paths, 'ignored' => $ignored];
+        }
+
         $results = [];
         $ok = 0;
         $invalidates = ['flex-objects:' . $type . ':list'];
@@ -1839,6 +1994,11 @@ class FlexApiController extends AbstractApiController
                         $ok++;
                         continue;
                     }
+                } elseif ($translation !== null && ($object = $this->inLanguage($object, $lang)) instanceof \Grav\Framework\Flex\FlexObject && $object->isTranslation()) {
+                    $this->prepareObjectBlueprint($object, $request);
+                    $this->writeTranslation($directory, $object, $translation['values'], $translation['paths'], $request);
+                    $this->fireAdminEvent('onAdminAfterSave', ['object' => $object->getTranslationBase()]);
+                    $invalidates[] = 'flex-objects:' . $type . ':update:' . $key;
                 } else {
                     $this->prepareObjectBlueprint($object, $request);
                     $this->assertRelationChangesAllowed($directory, $object, $data, $request);
@@ -1873,10 +2033,16 @@ class FlexApiController extends AbstractApiController
             $invalidates = ['flex-objects:' . $type . ':list', 'flex-objects:' . $type . ':' . $action];
         }
 
+        $answer = ['results' => $results, 'ok' => $ok, 'failed' => count($results) - $ok];
+        if ($translation !== null) {
+            $answer['ignored'] = $translation['ignored'];
+        }
+
         return ApiResponse::create(
-            ['results' => $results, 'ok' => $ok, 'failed' => count($results) - $ok],
+            $answer,
             200,
             $this->invalidationHeaders($invalidates),
+            $translation !== null ? ['ignored' => $translation['ignored'], 'language' => $lang] : null,
         );
     }
 
@@ -2270,7 +2436,7 @@ class FlexApiController extends AbstractApiController
      * Resolve an object's media folder to an absolute, writable filesystem path.
      *
      * getMediaFolder() returns null for SimpleStorage directories (a single
-     * shared file, no per-object folder) and a GRAV_ROOT-relative or stream
+     * shared file, no per-object folder) and a stream or webroot-relative
      * path for folder-stored ones. Normalize all cases to an absolute path.
      */
     private function resolveMediaFolder(FlexObjectInterface $object): string
@@ -2293,12 +2459,12 @@ class FlexApiController extends AbstractApiController
             }
         }
 
-        // Already absolute? Use as-is. Otherwise treat as GRAV_ROOT-relative.
+        // Already absolute? Use as-is. Otherwise it is relative to the locator base, GRAV_WEBROOT, where user/ lives.
         if (str_starts_with($folder, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $folder)) {
             return $folder;
         }
 
-        return rtrim(GRAV_ROOT, '/') . '/' . $folder;
+        return rtrim(GRAV_WEBROOT, '/') . '/' . $folder;
     }
 
     /**
@@ -2488,7 +2654,11 @@ class FlexApiController extends AbstractApiController
 
     private function getFlex(): Flex
     {
-        return $this->grav['flex_objects'];
+        $flex = $this->grav['flex_objects'];
+        // Objects load in their source language unless a handler asks for another with `?lang=`.
+        $this->pinContentLanguages($flex->getDirectories());
+
+        return $flex;
     }
 
     private function resolveDirectory(?string $type): FlexDirectory
@@ -2631,17 +2801,18 @@ class FlexApiController extends AbstractApiController
      *
      * Blueprints may define both admin.* and api.* permissions — any registered
      * prefix grants the action (OR logic). A directory whose `flex.<type>` group
-     * was generated from a blueprint without `config.admin` also accepts the old
-     * generic `admin.flex-object.<action>` grant it was reached with before.
+     * was generated from a blueprint without `config.admin` also accepts the
+     * generic `admin.flex-object.<action>` and `api.flex-object.<action>` grants.
      */
     private function hasDirectoryPermission(FlexDirectory $directory, string $action, UserInterface $user): bool
     {
         $permissions = $directory->getConfig('admin.permissions');
         if (!$permissions) {
             // No blueprint-defined permissions: defer to core's authorization
-            // rules (admin.flex-object.<action>) rather than allowing access.
-            // Mirrors the gate used by directories() when listing directories.
-            return (bool) $directory->isAuthorized($action, 'admin', $user);
+            // rules (admin.flex-object.<action> or api.flex-object.<action>)
+            // rather than allowing access.
+            return (bool) $directory->isAuthorized($action, 'admin', $user)
+                || (bool) $directory->isAuthorized($action, 'api', $user);
         }
 
         $denied = false;
@@ -2658,9 +2829,13 @@ class FlexApiController extends AbstractApiController
             return false;
         }
 
-        $legacy = method_exists($directory, 'getLegacyAuthorizeRule') ? $directory->getLegacyAuthorizeRule('admin', $action) : null;
+        foreach (DirectoryPermission::genericRules($directory, $action) as $rule) {
+            if ($this->hasPermission($user, $rule)) {
+                return true;
+            }
+        }
 
-        return $legacy !== null && $this->hasPermission($user, $legacy);
+        return false;
     }
 
     /**
@@ -2678,8 +2853,8 @@ class FlexApiController extends AbstractApiController
      * is restricted to those scopes even on a super-admin account. The action is
      * allowed only if a scope permits at least one of the directory's candidate
      * permissions (`<prefix>.<action>` for each blueprint permission prefix, plus
-     * the generic `admin.flex-object.<action>` fallback used when a directory
-     * declares no permissions block). An empty or absent scope set (unscoped
+     * the generic `admin.flex-object.<action>` and `api.flex-object.<action>`
+     * grants for a directory without permissions or with a generated group). An empty or absent scope set (unscoped
      * keys, JWT, and session credentials) means full access, so this is a no-op.
      *
      * The scope-match logic mirrors AbstractApiController::scopesPermit(), which
@@ -2712,11 +2887,9 @@ class FlexApiController extends AbstractApiController
         foreach (($directory->getConfig('admin.permissions') ?? []) as $prefix => $config) {
             $candidates[] = $prefix . '.' . $action;
         }
-        // The generic grant only for a directory without permissions of its own or with a generated group, the
-        // ones it still opens; a directory that declares its permissions is never reached through it.
-        if ($candidates === [] || (method_exists($directory, 'getLegacyAuthorizeRule') && $directory->getLegacyAuthorizeRule('admin', $action) !== null)) {
-            $candidates[] = 'admin.flex-object.' . $action;
-        }
+        // The generic grants only for a directory without permissions of its own or with a generated group, the
+        // ones they still open; a directory that declares its permissions is never reached through them.
+        array_push($candidates, ...DirectoryPermission::genericRules($directory, $action));
 
         foreach ($candidates as $permission) {
             if ($this->scopesPermitPermission($scopes, $permission)) {
@@ -2812,10 +2985,10 @@ class FlexApiController extends AbstractApiController
 
         return [
             'type'          => $directory->getFlexType(),
-            'title'         => $this->translateLabel($menu['title'] ?? $directory->getTitle()),
-            'description'   => $this->translateLabel($directory->getDescription() ?? ''),
+            'title'         => $this->flexDirectoryTitle($directory, $menu['title'] ?? null),
+            'description'   => $this->flexDirectoryDescription($directory),
             'icon'          => $menu['icon'] ?? 'fa-file',
-            'list'          => $this->translateConfigLabels($list),
+            'list'          => $this->translateConfigLabels($this->flexListColumnLabels($directory->getFlexType(), $list)),
             'edit'          => $this->translateConfigLabels($config['edit'] ?? []),
             'search'        => $directory->getConfig('data.search') ?? [],
             'field_types'   => $fieldTypes,
@@ -2856,7 +3029,7 @@ class FlexApiController extends AbstractApiController
                 $fieldTypes[$fieldName] = $listDef['type'] ?? $formDef['type'] ?? 'text';
 
                 $options = $listDef['options'] ?? $formDef['options'] ?? null;
-                $normalized = $access->isBlocked((string) $fieldName) ? null : $this->normalizeOptionLabels($options);
+                $normalized = $access->isBlocked((string) $fieldName) ? null : $this->normalizeOptionLabels($options, true, $directory->getFlexType(), (string) $fieldName);
                 if ($normalized !== null) {
                     $fieldOptions[$fieldName] = $normalized;
                 }
@@ -2919,8 +3092,8 @@ class FlexApiController extends AbstractApiController
 
         return [
             'enabled'       => true,
-            'label'         => $detail['label'] ?? $relatedDirectory->getTitle(),
-            'title'         => $detail['title'] ?? ($detail['label'] ?? $relatedDirectory->getTitle()),
+            'label'         => $detail['label'] ?? $this->flexTitleText($relatedDirectory),
+            'title'         => $detail['title'] ?? ($detail['label'] ?? $this->flexTitleText($relatedDirectory)),
             'icon'          => $detail['icon'] ?? 'fa-list',
             'limit'         => max(1, (int) ($detail['limit'] ?? ($relatedOptions['per_page'] ?? 10))),
             'actions'       => $canEdit || $canDelete,
