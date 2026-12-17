@@ -1125,7 +1125,7 @@ class DatabaseStorage extends AbstractFilesystemStorage implements FlexQueryable
                 $resolved = $locator->findResource($folder, true, true);
                 $folder = is_string($resolved) && $resolved !== '' ? $resolved : $folder;
             } elseif (!str_starts_with($folder, '/') && !preg_match('#^[A-Za-z]:[\\\\/]#', $folder)) {
-                $folder = rtrim(GRAV_ROOT, '/') . '/' . $folder;
+                $folder = rtrim(GRAV_WEBROOT, '/') . '/' . $folder;
             }
             $this->mediaBase = rtrim($folder, '/');
         }

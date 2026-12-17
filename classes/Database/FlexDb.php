@@ -519,7 +519,7 @@ final class FlexDb
         [$scheme] = explode('://', $path, 2);
         $base = $locator instanceof UniformResourceLocator ? $locator->findResource($scheme . '://', true, true) : null;
         if (!\is_string($base) || $base === '') {
-            $base = GRAV_ROOT . '/user/data';
+            $base = (defined('USER_DIR') ? rtrim(USER_DIR, '/') : rtrim(GRAV_WEBROOT, '/') . '/user') . '/data';
         }
 
         return rtrim($base, '/') . '/' . ltrim(substr($path, \strlen($scheme . '://')), '/');

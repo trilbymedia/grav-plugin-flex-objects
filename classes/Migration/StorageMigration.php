@@ -770,7 +770,7 @@ final class StorageMigration
             return $path;
         }
 
-        return rtrim(GRAV_ROOT, '/') . '/' . $path;
+        return rtrim(GRAV_WEBROOT, '/') . '/' . $path;
     }
 
     // ------------------------------------------------------------ progress

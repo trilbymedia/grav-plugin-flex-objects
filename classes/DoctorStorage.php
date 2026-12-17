@@ -379,8 +379,8 @@ trait DoctorStorage
         $source = is_array($progress) && ($progress['status'] ?? null) === 'done' ? ($progress['source'] ?? null) : null;
         if (is_string($source) && $source !== '' && !str_starts_with($source, 'database ')) {
             $path = $this->resolve($source);
-            if ($path !== null && !str_starts_with($path, '/') && defined('GRAV_ROOT')) {
-                $path = GRAV_ROOT . '/' . $path;
+            if ($path !== null && !str_starts_with($path, '/') && defined('GRAV_WEBROOT')) {
+                $path = GRAV_WEBROOT . '/' . $path;
             }
             if ($path !== null && file_exists($path) && !$this->isLiveStorage($directory, $source, $path)) {
                 $items[] = $this->info(

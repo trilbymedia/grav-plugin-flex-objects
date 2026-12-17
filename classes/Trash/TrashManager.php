@@ -1277,7 +1277,7 @@ final class TrashManager
             }
         }
 
-        return str_starts_with($path, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $path) ? $path : GRAV_ROOT . '/' . ltrim($path, '/');
+        return str_starts_with($path, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $path) ? $path : rtrim(GRAV_WEBROOT, '/') . '/' . ltrim($path, '/');
     }
 
     private static function objectId(string $type, string $key): string

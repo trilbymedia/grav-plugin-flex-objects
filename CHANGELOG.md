@@ -15,6 +15,9 @@
     * The API never takes the stored translations from a request body and never returns them, and a field hidden by `security@` stays hidden and unwritable in every language
     * API requests load objects in their source language unless they ask for another one with `lang`, whatever the site's active language
     * Adding or removing a site language, or changing a collection's translatable fields, rebuilds only the database values that depend on them
+3. [](#bugfix)
+    * The **Flex Directories** section of Admin2's permission editor lists every collection that uses a generated `flex.<type>` group, with Create, Read, Update, Delete, Publish and List, so its permissions can be granted there instead of in the account file. **Flex Objects** and **Flex Objects API** offer all five of their actions instead of List alone. Both were fixed in Grav 2.2.47 [#249](https://github.com/trilbymedia/grav-plugin-flex-objects/issues/249)
+    * On a site whose public folder (`GRAV_WEBROOT`) is apart from the install folder, media uploads, database media, the trash, `migrate-storage` and the doctor find a collection's folders under the public folder's `user/` instead of looking for a `user/` folder inside the install folder. A site in one folder is unchanged [#245](https://github.com/trilbymedia/grav-plugin-flex-objects/pull/245)
 
 # v2.0.0
 ## 12/10/2026
