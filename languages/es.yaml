@@ -4,16 +4,38 @@ PLUGIN_FLEX_OBJECTS:
 
   TITLE: Flex Objects
   TYPES_TITLE: Directorios
+  COLLECTIONS: Colecciones
   AFTER_SAVE: "Después de guardar…"
   LIST_INFO: "Mostrando de {from} a {to} de {total} registros"
-  EMPTY_RESULT: The requested query returns no result
+  EMPTY_RESULT: "La consulta solicitada no devuelve ningún resultado"
 
   USE_BUILT_IN_CSS: "Usar CSS incorporado"
   EXTRA_ADMIN_TWIG_PATH: "Ruta extra de twig para Admin"
   DIRECTORIES: "Directorios"
   CSV: "CSV"
-  PARENTS: "Madres"
-  NEW: Nuevo
+  PARENTS: "Padres"
+  NEW: "Nuevo"
+
+  DATABASE:
+    SECTION: "Almacenamiento en base de datos"
+    TYPE: "Tipo de base de datos"
+    TYPE_HELP: "La base de datos utilizada por los directorios que emplean <code>storage: database</code>. SQLite no requiere configuración. MySQL, MariaDB y PostgreSQL necesitan los datos de conexión siguientes."
+    PREFIX: "Prefijo de tabla"
+    PREFIX_HELP: "Letras en minúscula, dígitos y guiones bajos, comenzando con una letra y terminando con un guion bajo (por ejemplo <code>flex_</code>). Dos sitios pueden compartir una base de datos utilizando prefijos diferentes."
+    AUTO_MIGRATE: "Crear y actualizar tablas"
+    AUTO_MIGRATE_HELP: "Crea o actualiza las tablas propias del plugin durante una petición. Con SQLite solo, las bases de datos de servidor se configuran con <code>bin/plugin flex-objects db migrate</code>."
+    CONNECTION: "Conexión con nombre"
+    CONNECTION_HELP: "Opcional. Nombre de una conexión del plugin Database que se utilizará en lugar de los datos siguientes. El tipo de base de datos indicado arriba debe especificar el motor."
+    PERSISTENT: "Conexión persistente"
+    PERSISTENT_HELP: "Solo MySQL y PostgreSQL. Mantiene la conexión abierta entre solicitudes en PHP-FPM."
+    SQLITE_PATH: "Archivo SQLite"
+    SQLITE_PATH_HELP: "Ubicación del archivo de base de datos SQLite. La carpeta se crea con archivos que impiden que el servidor web pueda servirla."
+    HOST: "Host"
+    PORT: "Puerto"
+    NAME: "Nombre de la base de datos"
+    USERNAME: "Usuario"
+    PASSWORD: "Contraseña"
+    SSLMODE: "Modo SSL"
 
   CONTROLLER:
     TASK_DELETE_SUCCESS: "Entrada eliminada exitosamente"
