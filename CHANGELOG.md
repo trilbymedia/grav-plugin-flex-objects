@@ -1,3 +1,9 @@
+# v2.1.1
+## 12/21/2026
+
+1. [](#improved)
+    * Added the missing Spanish translations. Thanks [@pmoreno-rodriguez](https://github.com/pmoreno-rodriguez) [#250](https://github.com/trilbymedia/grav-plugin-flex-objects/pull/250)
+
 # v2.1.0
 ## 12/17/2026
 
